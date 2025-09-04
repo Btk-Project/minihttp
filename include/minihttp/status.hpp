@@ -84,4 +84,94 @@ enum class StatusKind {
     ServerError
 };
 
+constexpr auto toKind(Status status) -> StatusKind {
+    switch (static_cast<int>(status) / 100) {
+        case 1:  return StatusKind::Informational;
+        case 2:  return StatusKind::Success;
+        case 3:  return StatusKind::Redirection;
+        case 4:  return StatusKind::ClientError;
+        case 5:  return StatusKind::ServerError;
+        default: throw std::runtime_error("Invalid status code");
+    }
 }
+
+constexpr auto toString(Status status) noexcept -> std::string_view {
+    switch (status) {
+        // 1xx: Informational
+        case Status::Continue:                        return "Continue";
+        case Status::SwitchingProtocols:              return "Switching Protocols";
+        case Status::Processing:                      return "Processing";
+        case Status::EarlyHints:                      return "Early Hints";
+
+        // 2xx: Success
+        case Status::Ok:                              return "OK";
+        case Status::Created:                         return "Created";
+        case Status::Accepted:                        return "Accepted";
+        case Status::NonAuthoritativeInformation:     return "Non-Authoritative Information";
+        case Status::NoContent:                       return "No Content";
+        case Status::ResetContent:                    return "Reset Content";
+        case Status::PartialContent:                  return "Partial Content";
+        case Status::MultiStatus:                     return "Multi-Status";
+        case Status::AlreadyReported:                 return "Already Reported";
+        case Status::IMUsed:                          return "IM Used";
+
+        // 3xx: Redirection
+        case Status::MultipleChoices:                 return "Multiple Choices";
+        case Status::MovedPermanently:                return "Moved Permanently";
+        case Status::Found:                           return "Found";
+        case Status::SeeOther:                        return "See Other";
+        case Status::NotModified:                     return "Not Modified";
+        case Status::UseProxy:                        return "Use Proxy";
+        case Status::TemporaryRedirect:               return "Temporary Redirect";
+        case Status::PermanentRedirect:               return "Permanent Redirect";
+
+        // 4xx: Client Error
+        case Status::BadRequest:                      return "Bad Request";
+        case Status::Unauthorized:                    return "Unauthorized";
+        case Status::PaymentRequired:                 return "Payment Required";
+        case Status::Forbidden:                       return "Forbidden";
+        case Status::NotFound:                        return "Not Found";
+        case Status::MethodNotAllowed:                return "Method Not Allowed";
+        case Status::NotAcceptable:                   return "Not Acceptable";
+        case Status::ProxyAuthenticationRequired:     return "Proxy Authentication Required";
+        case Status::RequestTimeout:                  return "Request Timeout";
+        case Status::Conflict:                        return "Conflict";
+        case Status::Gone:                            return "Gone";
+        case Status::LengthRequired:                  return "Length Required";
+        case Status::PreconditionFailed:              return "Precondition Failed";
+        case Status::PayloadTooLarge:                 return "Payload Too Large";
+        case Status::URITooLong:                      return "URI Too Long";
+        case Status::UnsupportedMediaType:            return "Unsupported Media Type";
+        case Status::RangeNotSatisfiable:             return "Range Not Satisfiable";
+        case Status::ExpectationFailed:               return "Expectation Failed";
+        case Status::ImATeapot:                       return "I'm a teapot";
+        case Status::MisdirectedRequest:              return "Misdirected Request";
+        case Status::UnprocessableEntity:             return "Unprocessable Entity";
+        case Status::Locked:                          return "Locked";
+        case Status::FailedDependency:                return "Failed Dependency";
+        case Status::TooEarly:                        return "Too Early";
+        case Status::UpgradeRequired:                 return "Upgrade Required";
+        case Status::PreconditionRequired:            return "Precondition Required";
+        case Status::TooManyRequests:                 return "Too Many Requests";
+        case Status::RequestHeaderFieldsTooLarge:     return "Request Header Fields Too Large";
+        case Status::UnavailableForLegalReasons:      return "Unavailable For Legal Reasons";
+
+        // 5xx: Server Error
+        case Status::InternalServerError:             return "Internal Server Error";
+        case Status::NotImplemented:                  return "Not Implemented";
+        case Status::BadGateway:                      return "Bad Gateway";
+        case Status::ServiceUnavailable:              return "Service Unavailable";
+        case Status::GatewayTimeout:                  return "Gateway Timeout";
+        case Status::HTTPVersionNotSupported:         return "HTTP Version Not Supported";
+        case Status::VariantAlsoNegotiates:           return "Variant Also Negotiates";
+        case Status::InsufficientStorage:             return "Insufficient Storage";
+        case Status::LoopDetected:                    return "Loop Detected";
+        case Status::NotExtended:                     return "Not Extended";
+        case Status::NetworkAuthenticationRequired:   return "Network Authentication Required";
+        
+        default:
+            return "Unknown Status";
+    }
+}
+
+} // namespace minihttp

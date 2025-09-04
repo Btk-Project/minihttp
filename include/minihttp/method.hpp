@@ -1,5 +1,6 @@
 #pragma once
 #include <stdexcept>
+#include <optional>
 #include <string>
 
 namespace minihttp {
@@ -25,6 +26,17 @@ constexpr auto toString(Method method) -> std::string_view {
         case Method::Patch: return "PATCH";
         default: throw std::runtime_error("Unknown method");
     }
+}
+
+constexpr auto stringToMethod(std::string_view str) -> std::optional<Method> {
+    if (str == "GET") return Method::Get;
+    if (str == "POST") return Method::Post;
+    if (str == "PUT") return Method::Put;
+    if (str == "DELETE") return Method::Delete;
+    if (str == "HEAD") return Method::Head;
+    if (str == "OPTIONS") return Method::Options;
+    if (str == "PATCH") return Method::Patch;
+    return std::nullopt;
 }
 
 } // namespace minihttp

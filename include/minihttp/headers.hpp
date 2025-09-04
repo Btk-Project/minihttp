@@ -1,7 +1,7 @@
 /**
  * @file headers.hpp
  * @author BusyStudent (fyw90mc@gmail.com)
- * @brief Impl the HttpHeaders container
+ * @brief Impl the Headers container
  * @version 0.1
  * @date 2024-09-06
  * 
@@ -23,7 +23,7 @@ namespace minihttp {
  * @brief Http Headers
  * 
  */
-class HttpHeaders {
+class Headers {
 public:
     enum WellKnownHeader {
         UserAgent,
@@ -42,17 +42,17 @@ public:
         Range,
     };
 
-    HttpHeaders() = default;
-    HttpHeaders(HttpHeaders &&) = default;
-    HttpHeaders(const HttpHeaders &) = default;
-    ~HttpHeaders() = default;
+    Headers() = default;
+    Headers(Headers &&) = default;
+    Headers(const Headers &) = default;
+    ~Headers() = default;
 
     /**
      * @brief Construct a new Http Headers object by init list
      * 
      * @param headers 
      */
-    HttpHeaders(std::initializer_list<std::pair<std::string_view, std::string_view> > headers);
+    Headers(std::initializer_list<std::pair<std::string_view, std::string_view> > headers);
 
     /**
      * @brief Check this header contains this key
@@ -155,11 +155,17 @@ public:
      */
     auto empty() const -> bool;
 
-    auto operator =(const HttpHeaders &other) -> HttpHeaders & = default;
-    auto operator =(HttpHeaders &&other) -> HttpHeaders & = default;
-    auto operator ==(const HttpHeaders &other) const -> bool = default;
-    auto operator !=(const HttpHeaders &other) const -> bool = default;
-    auto operator <=>(const HttpHeaders &other) const noexcept = default;
+    /**
+     * @brief Clear all headers items
+     * 
+     */
+    auto clear() -> void;
+
+    auto operator =(const Headers &other) -> Headers & = default;
+    auto operator =(Headers &&other) -> Headers & = default;
+    auto operator ==(const Headers &other) const -> bool = default;
+    auto operator !=(const Headers &other) const -> bool = default;
+    auto operator <=>(const Headers &other) const noexcept = default;
 
     /**
      * @brief Get the string of the WellKnownHeader
@@ -182,17 +188,17 @@ private:
     std::multimap<std::string, std::string, CaseCompare> mValues;
 };
 
-inline HttpHeaders::HttpHeaders(std::initializer_list<std::pair<std::string_view, std::string_view> > headers) : 
+inline Headers::Headers(std::initializer_list<std::pair<std::string_view, std::string_view> > headers) : 
     mValues(headers.begin(), headers.end()) 
 {
 
 }
 
-inline auto HttpHeaders::contains(std::string_view key) const -> bool {
+inline auto Headers::contains(std::string_view key) const -> bool {
     return mValues.contains(key);
 }
 
-inline auto HttpHeaders::value(std::string_view key) const -> std::string_view {
+inline auto Headers::value(std::string_view key) const -> std::string_view {
     auto iter = mValues.find(key);
     if (iter == mValues.end()) {
         return std::string_view();
@@ -200,7 +206,7 @@ inline auto HttpHeaders::value(std::string_view key) const -> std::string_view {
     return iter->second;
 }
 
-inline auto HttpHeaders::values(std::string_view key) const -> std::vector<std::string_view> {
+inline auto Headers::values(std::string_view key) const -> std::vector<std::string_view> {
     std::vector<std::string_view> ret;
     auto [begin, end] = mValues.equal_range(key);
     for (auto i = begin; i != end; ++i) {
@@ -209,16 +215,16 @@ inline auto HttpHeaders::values(std::string_view key) const -> std::vector<std::
     return ret;
 }
 
-inline auto HttpHeaders::append(std::string_view key, std::string_view value) -> void {
+inline auto Headers::append(std::string_view key, std::string_view value) -> void {
     mValues.emplace(key, value);
 }
 
-inline auto HttpHeaders::remove(std::string_view key) -> void {
+inline auto Headers::remove(std::string_view key) -> void {
     auto range = mValues.equal_range(key);
     mValues.erase(range.first, range.second);
 }
 
-inline auto HttpHeaders::stringOf(WellKnownHeader header) -> std::string_view {
+inline auto Headers::stringOf(WellKnownHeader header) -> std::string_view {
     using namespace std::literals;
     switch (header) {
         case UserAgent: return "User-Agent"sv;
@@ -239,40 +245,44 @@ inline auto HttpHeaders::stringOf(WellKnownHeader header) -> std::string_view {
     }
 }
 
-inline auto HttpHeaders::contains(WellKnownHeader header) const -> bool {
+inline auto Headers::contains(WellKnownHeader header) const -> bool {
     return contains(stringOf(header));
 }
 
-inline auto HttpHeaders::value(WellKnownHeader header) const -> std::string_view {
+inline auto Headers::value(WellKnownHeader header) const -> std::string_view {
     return value(stringOf(header));
 }
 
-inline auto HttpHeaders::values(WellKnownHeader header) const -> std::vector<std::string_view> {
+inline auto Headers::values(WellKnownHeader header) const -> std::vector<std::string_view> {
     return values(stringOf(header));
 }
 
-inline auto HttpHeaders::append(WellKnownHeader header, std::string_view value) -> void {
+inline auto Headers::append(WellKnownHeader header, std::string_view value) -> void {
     return append(stringOf(header), value);
 }
 
-inline auto HttpHeaders::remove(WellKnownHeader header) -> void {
+inline auto Headers::remove(WellKnownHeader header) -> void {
     return remove(stringOf(header));
 }
 
-inline auto HttpHeaders::begin() const {
+inline auto Headers::begin() const {
     return mValues.begin();
 }
 
-inline auto HttpHeaders::end() const {
+inline auto Headers::end() const {
     return mValues.end();
 }
 
-inline auto HttpHeaders::empty() const -> bool {
+inline auto Headers::empty() const -> bool {
     return mValues.empty();
 }
 
-inline auto toString(HttpHeaders::WellKnownHeader header) -> std::string_view {
-    return HttpHeaders::stringOf(header);
+inline auto Headers::clear() -> void {
+    return mValues.clear();
+}
+
+inline auto toString(Headers::WellKnownHeader header) -> std::string_view {
+    return Headers::stringOf(header);
 }
 
 } // namespace minihttp
