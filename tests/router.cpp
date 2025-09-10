@@ -1,0 +1,37 @@
+#include <minihttp/router.hpp>
+#include <ilias/platform.hpp>
+#include <ilias/signal.hpp>
+#include <iostream>
+
+using namespace minihttp::server;
+using namespace minihttp;
+
+void ilias_main() {
+    auto router = Router()
+        .get("/", []() -> Task<Html<const char*> > {
+            co_return Html { "<html>Hello, world!</html>" };
+        })
+        .get("/403", []() {
+            return std::make_pair(Status::Forbidden, Html { "Forbidden" });
+        })
+        .get("/text", []() {
+            return Text { "This is a text response" };
+        })
+        .get("/path", [](Path<std::string> path) {
+            auto &[p] = path;
+            return Text { p };
+        })
+    ;
+    auto listener = (co_await ilias::TcpListener::bind("127.0.0.1:25565")).value();
+    auto [res, stop] = co_await ilias::whenAny(
+        serve(std::move(listener), router),
+        ilias::signal::ctrlC()
+    );
+    if (res && !res->has_value()) {
+        std::cout << "Server error: " << res->error().message() << std::endl;
+    }
+    if (stop) {
+        std::cout << "Server stopped" << std::endl;
+    }
+    co_return;
+}
