@@ -3,6 +3,7 @@
 #include <ilias/signal.hpp>
 #include <iostream>
 
+using namespace std::literals;
 using namespace minihttp::server;
 using namespace minihttp;
 
@@ -20,6 +21,25 @@ void ilias_main() {
         .get("/path", [](Path<std::string> path) {
             auto &[p] = path;
             return Text { p };
+        })
+        .get("/sse", []() -> Sse {
+            return {
+                []() -> Generator<SseEvent> {
+                    while (true) {
+                        co_yield SseEvent { .data = "Hello, world!" };
+                        co_await ilias::sleep(1s);
+                    }
+                }()
+            };
+        })
+        .get("/query", [](Query<UrlParams> query) -> Text<std::string> {
+            std::string content;
+            auto &[p] = query;
+            for (auto &[k, v] : p) {
+                content += k + "=" + v + "&";
+            }
+            content.pop_back();
+            return {std::move(content)};
         })
     ;
     auto listener = (co_await ilias::TcpListener::bind("127.0.0.1:25565")).value();

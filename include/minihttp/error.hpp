@@ -49,7 +49,7 @@ inline auto HttpErrorCategory::message(int code) const -> std::string {
 
 // Create a std::error_code from an Error
 inline auto make_error_code(HttpError error) noexcept -> std::error_code {
-    static constexpr HttpErrorCategory category;
+    static constinit HttpErrorCategory category;
     return {static_cast<int>(error), category};
 }
 

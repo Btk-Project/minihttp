@@ -9,6 +9,7 @@
 #include <ilias/net.hpp> // TcpListener
 #include <ilias/io.hpp> // Stream, StreamView
 #include <functional>
+#include <ranges> // views::split
 #include <string>
 #include <map>
 
@@ -16,6 +17,9 @@ namespace minihttp::server {
 
 using ilias::StreamView;
 using ilias::Stream;
+
+using UrlParams  = std::map<std::string, std::string, std::less<> >;
+using BodyStream = StreamView;
 
 // Elements of the request or response
 template <typename T>
@@ -38,15 +42,39 @@ struct Blob {
     T blob;
 };
 
+// Extract the data from the path
 template <typename T>
 struct Path {
     T path;
 };
 
-// The 
+template <typename T>
+struct Query {
+    T query;
+};
+
+// SSE
+struct SseEvent {
+    std::string_view comment;
+    std::string_view event; // The event name
+    std::string_view data;
+    std::optional<uint32_t> retry; 
+};
+
+struct Sse {
+    Generator<SseEvent> stream;
+};
+
+// The core struct
+struct BodyChunk {
+    Buffer data;
+    bool   flush = false;
+};
+
 struct Request {
     Method method;
     std::string_view path;
+    UrlParams &params;
     Headers &headers;
     Buffer   content;
 };
@@ -54,7 +82,7 @@ struct Request {
 struct Response {
     Status status;
     Headers headers;
-    Generator<Buffer> content;
+    IoGenerator<BodyChunk> content;
 };
 
 template <typename T>
@@ -67,7 +95,7 @@ struct Parser;
  */
 template <typename T>
 concept ToResponse = requires(T t) {
-    { toResponse(t) } -> std::convertible_to<Response>;
+    { toResponse(std::forward<T>(t)) } -> std::convertible_to<Response>;
 };
 
 template <typename T>
@@ -79,24 +107,24 @@ template <typename T>
 concept Element = ToResponse<T> || FromRequest<T>;
 
 // Helpers generator
-inline auto makeGenerator(std::string_view str) -> Generator<Buffer> {
-    co_yield ilias::makeBuffer(str);
+inline auto makeGenerator(Buffer buffer) -> IoGenerator<BodyChunk> {
+    co_yield BodyChunk { .data = buffer };
 }
 
-inline auto makeGenerator(std::string str) -> Generator<Buffer> {
-    co_yield ilias::makeBuffer(str);
+inline auto makeGenerator(std::string_view str) -> IoGenerator<BodyChunk> {
+    return makeGenerator(ilias::makeBuffer(str));
 }
 
-inline auto makeGenerator(const char *str) -> Generator<Buffer> {
-    return makeGenerator(std::string_view(str));
+inline auto makeGenerator(const char *str) -> IoGenerator<BodyChunk> {
+    return makeGenerator(ilias::makeBuffer(std::string_view(str)));
 }
 
-inline auto makeGenerator(Buffer buffer) -> Generator<Buffer> {
-    co_yield buffer;
+inline auto makeGenerator(std::string str) -> IoGenerator<BodyChunk> {
+    co_yield BodyChunk { .data = ilias::makeBuffer(str) };
 }
 
-inline auto makeGenerator(std::vector<std::byte> bytes) -> Generator<Buffer> {
-    co_yield ilias::makeBuffer(bytes);
+inline auto makeGenerator(std::vector<std::byte> bytes) -> IoGenerator<BodyChunk> {
+    co_yield BodyChunk { .data = ilias::makeBuffer(bytes) };
 }
 
 /**
@@ -119,6 +147,11 @@ public:
     template <FnLike Fn>
     auto get(std::string_view path, Fn handler) && -> Router {
         return std::move(*this).route(Method::Get, path, handler);
+    }
+
+    template <FnLike Fn>
+    auto post(std::string_view path, Fn handler) && -> Router {
+        return std::move(*this).route(Method::Post, path, handler);
     }
 
     /**
@@ -194,14 +227,27 @@ inline auto Router::route(Method method, std::string_view pathView, Fn handler) 
 
         // Invoke the handler
         if constexpr (isAsyncReturnResponse<ReturnType>) {
-            co_return toResponse(
-                co_await std::apply(h, std::move(*args))
-            ); // The handler is async
+            if constexpr (std::is_same_v<ReturnType, Task<void> >) {
+                co_await std::apply(h, std::move(*args));
+                co_return Response {};
+            }
+            else {
+                co_return toResponse(
+                    co_await std::apply(h, std::move(*args))
+                );
+            }
+            // The handler is async
         }
         else {
-            co_return toResponse(
-                std::apply(h, std::move(*args))
-            ); // The handler is sync
+            if constexpr (std::is_same_v<ReturnType, void>) {
+                std::apply(h, std::move(*args));
+            }
+            else {
+                co_return toResponse(
+                    std::apply(h, std::move(*args))
+                );
+            }
+            // The handler is sync
         }
     };
     return std::move(*this);
@@ -241,9 +287,10 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
     auto defaultHandler = DynHandler { std::bind(&Router::onRequest404, this, std::placeholders::_1) };
     auto conn = Http1Connection { connStream };
     auto headers = Headers {};
+    auto params = UrlParams {};
     auto method = Method {};
     auto payload = std::vector<std::byte> {}; // For store the payload that user send
-    auto path = std::string {};
+    auto fullPath = std::string {};
     while (true) {
         auto stream = co_await conn.recvStream();
         if (!stream) {
@@ -251,13 +298,33 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
         }
         headers.clear();
         payload.clear();
-        path.clear();
-        MINIHTTP_TRY(co_await stream->readRequest(method, path, headers));
+        params.clear();
+        fullPath.clear();
+        MINIHTTP_TRY(co_await stream->readRequest(method, fullPath, headers));
         MINIHTTP_TRY(co_await stream->readToEnd(payload));
 
 #if !defined(NDEBUG)
-        ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), path.c_str());
+        ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
 #endif // NDEBUG
+
+        // Process the path if it has params
+        auto path = std::string_view { fullPath };
+        if (auto pos = path.find('?'); pos != std::string_view::npos) {
+            auto left = path.substr(pos + 1);
+            path = path.substr(0, pos);
+            // Split the params by '&'
+            for (auto subRange : std::views::split(left, "&")) {
+                auto item = std::string_view { subRange.begin(), subRange.end() };
+                auto pos = item.find('=');
+                if (pos == std::string_view::npos) { // No '='
+                    params.emplace(item, std::string {});
+                    continue;
+                }
+                auto key = item.substr(0, pos);
+                auto value = item.substr(pos + 1);
+                params.emplace(key, value);
+            }
+        }
 
         // Try find the handler
         auto &handler = [&]() -> DynHandler & {
@@ -281,13 +348,22 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
         auto request = Request {
             .method = method,
             .path = path,
+            .params = params,
             .headers = headers,
             .content = payload,
         };
         auto response = co_await handler(request);
         MINIHTTP_TRY(co_await stream->writeResponse(response.status, response.headers));
-        ilias_for_await(auto &chunk, response.content) { // Write all the content
-            MINIHTTP_TRY(co_await stream->writeAll(chunk));
+        if (response.content) { // If the response has content
+            ilias_for_await(auto &chunk, response.content) { // Write all the content
+                if (!chunk) {
+                    co_return Err(chunk.error());
+                }
+                MINIHTTP_TRY(co_await stream->writeAll(chunk->data));
+                if (chunk->flush) {
+                    MINIHTTP_TRY(co_await stream->flush());
+                }
+            }
         }
         MINIHTTP_TRY(co_await stream->writeEnd());
         MINIHTTP_TRY(co_await stream->flush());
@@ -320,7 +396,7 @@ inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
         while (true) {
             auto res = co_await listener.accept();
             if (!res) {
-                continue; // Discard the erro or quit ?
+                continue; // Discard the error or quit ?
             }
             auto [stream, endpoint] = std::move(*res);
 
@@ -328,14 +404,14 @@ inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
             ::fprintf(stderr, "[minihttp] conn accept %s\n", endpoint.toString().c_str());
 #endif // NDEBUG
 
-            scope.spawn([](auto stream, auto &router) -> Task<void> {
-                if (auto res = co_await router.handle(stream); !res) {
+            scope.spawn([stream = std::move(stream), r = &router]() -> Task<void> {
+                if (auto res = co_await r.handle(stream); !res) {
 #if !defined(NDEBUG)
                     auto err = res.error();
                     ::fprintf(stderr, "[minihttp] conn close by %s => %s\n", err.category().name(), err.message().c_str());
 #endif // NDEBUG
                 }
-            }(std::move(stream), router));
+            });
         }
         co_return {};
     });
@@ -360,6 +436,13 @@ template <typename T> requires (std::convertible_to<T, std::string_view>)
 struct Parser<Path<T> > {
     auto parse(Request &request) -> IoResult<Path<T> > {
         return Path { T(request.path) };
+    }
+};
+
+template <>
+struct Parser<Query<UrlParams> > {
+    auto parse(Request &request) -> IoResult<Query<UrlParams> > {
+        return Query { UrlParams(request.params) };
     }
 };
 
@@ -394,6 +477,39 @@ inline auto toResponse(Blob<T> blob) -> Response {
             { "Content-Type", "application/octet-stream" }
         },
         .content = makeGenerator(std::move(blob.blob))
+    };
+}
+
+inline auto toResponse(Sse sse) -> Response {
+    auto subGenerator = [](Generator<SseEvent> gen) -> IoGenerator<BodyChunk> {
+        using namespace std::literals;
+        ilias_for_await(auto &e, gen) {
+            // Write the event
+            if (!e.comment.empty()) {
+                auto comment = ": " + std::string(e.comment) + "\n";
+                co_yield BodyChunk { .data = ilias::makeBuffer(comment)};
+            }
+            if (!e.event.empty()) {
+                auto event = "event: " + std::string(e.event) + "\n";
+                co_yield BodyChunk { .data = ilias::makeBuffer(event)};
+            }
+            if (!e.data.empty()) {
+                auto data = "data: " + std::string(e.data) + "\n";
+                co_yield BodyChunk { .data = ilias::makeBuffer(data)};
+            }
+            if (e.retry) {
+                auto retry = "retry: " + std::to_string(*e.retry) + "\n";
+                co_yield BodyChunk { .data = ilias::makeBuffer(retry)};
+            }
+            co_yield BodyChunk { .data = ilias::makeBuffer("\n"sv), .flush = true }; // End of event
+        }
+    };
+    return Response {
+        .status = Status::Ok,
+        .headers = Headers {
+            { "Content-Type", "text/event-stream" },
+        },
+        .content = subGenerator(std::move(sse.stream))
     };
 }
 
