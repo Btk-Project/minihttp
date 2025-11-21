@@ -32,13 +32,20 @@ void ilias_main() {
                 }()
             };
         })
+        .post("/post", [](Text<std::string> post) -> Text<std::string> {
+            auto &[p] = post;
+            std::cout << "post: " << p << std::endl;
+            return { std::move(p) };
+        })
         .get("/query", [](Query<UrlParams> query) -> Text<std::string> {
             std::string content;
             auto &[p] = query;
             for (auto &[k, v] : p) {
                 content += k + "=" + v + "&";
             }
-            content.pop_back();
+            if (!content.empty()) {
+                content.pop_back();                
+            }
             return {std::move(content)};
         })
     ;

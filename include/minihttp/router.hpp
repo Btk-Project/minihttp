@@ -4,6 +4,7 @@
 #include <minihttp/headers.hpp> // Headers
 #include <minihttp/status.hpp> // Status
 #include <minihttp/method.hpp> // Method
+#include <minihttp/url.hpp> // Url
 #include <minihttp/h1.hpp> // Http1Connection
 #include <ilias/task.hpp> // TcpListener
 #include <ilias/net.hpp> // TcpListener
@@ -74,9 +75,9 @@ struct BodyChunk {
 struct Request {
     Method method;
     std::string_view path;
-    UrlParams &params;
-    Headers &headers;
-    Buffer   content;
+    std::string_view params;
+    Headers   &headers;
+    BodyStream content;
 };
 
 struct Response {
@@ -100,7 +101,7 @@ concept ToResponse = requires(T t) {
 
 template <typename T>
 concept FromRequest = requires(T t) {
-    { Parser<T>{}.parse(std::declval<Request &>()) } -> std::same_as<IoResult<T> >;
+    { Parser<T>{}.parse(std::declval<Request &>()) } -> std::same_as<IoTask<T> >;
 };
 
 template <typename T>
@@ -187,10 +188,10 @@ private:
     static constexpr bool isReturnResponse = ToResponse<T> || isAsyncReturnResponse<T>;
 
     template <typename Tuple, size_t ...N>
-    static auto parseRequest(Request &request, std::index_sequence<N...>) -> IoResult<Tuple>;
+    static auto parseRequest(Request &request, std::index_sequence<N...>);
 
-    template <typename T, typename ...Args>
-    static auto parseRequestImpl(Request &request) -> IoResult<std::tuple<T, Args...> >;
+    template <typename ...Args>
+    static auto parseRequestImpl(Request &request) -> IoTask<std::tuple<Args...> >;
 
     auto onRequest404(Request) -> Task<Response>;
     auto handle(StreamView stream) -> IoTask<void>;
@@ -217,7 +218,7 @@ inline auto Router::route(Method method, std::string_view pathView, Fn handler) 
     auto path = std::string(pathView);
     mHandlers[path][method] = [h = std::move(handler)](Request request) -> Task<Response> {
         auto sequence = std::make_index_sequence<std::tuple_size_v<Arguments> >();
-        auto args = parseRequest<Arguments>(request, sequence);
+        auto args = co_await parseRequest<Arguments>(request, sequence);
         if (!args) { // Failed to parse the arguments
             co_return Response {
                 .status = Status::BadRequest,
@@ -255,31 +256,30 @@ inline auto Router::route(Method method, std::string_view pathView, Fn handler) 
 
 // Implmentation
 template <typename Tuple, size_t ...N>
-inline auto Router::parseRequest(Request &request, std::index_sequence<N...>) -> IoResult<Tuple> {
+inline auto Router::parseRequest(Request &request, std::index_sequence<N...>) {
     if constexpr (sizeof...(N) == 0) {
-        return {}; // No arguments
+        struct Awaiter {
+            auto await_ready() { return true; }
+            auto await_suspend(std::coroutine_handle<>) { return false; }
+            auto await_resume() -> IoResult<std::tuple<> > { return {}; }
+        };
+        return Awaiter {};
     }
     else {
         return parseRequestImpl<std::tuple_element_t<N, Tuple>...>(request);
     }
 }
 
-template <typename T, typename ...Args>
-inline auto Router::parseRequestImpl(Request &request) -> IoResult<std::tuple<T, Args...> > {
+template <typename ...Args>
+inline auto Router::parseRequestImpl(Request &request) -> IoTask<std::tuple<Args...> > {
     // Parse the arguments
-    auto res = Parser<T>{}.parse(request);
-    if (!res) {
-        return Err(res.error());
+    try {
+        co_return std::tuple { // Because we can't check error and return in ... so use exception here
+            ((co_await Parser<Args>{}.parse(request)).value())... // Just parse and unwrap the result
+        };
     }
-    if constexpr (sizeof...(Args) == 0) {
-        return std::tuple(std::move(*res)); // No more arguments
-    }
-    else {
-        auto left = parseRequestImpl<Args...>(request);
-        if (!left) {
-            return Err(left.error());
-        }
-        return std::tuple_cat(std::move(*res), std::move(*left));
+    catch (ilias::BadResultAccess<std::error_code> &e) { // Failed to parse the arguments
+        co_return Err(e.error());
     }
 }
 
@@ -287,9 +287,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
     auto defaultHandler = DynHandler { std::bind(&Router::onRequest404, this, std::placeholders::_1) };
     auto conn = Http1Connection { connStream };
     auto headers = Headers {};
-    auto params = UrlParams {};
     auto method = Method {};
-    auto payload = std::vector<std::byte> {}; // For store the payload that user send
     auto fullPath = std::string {};
     while (true) {
         auto stream = co_await conn.recvStream();
@@ -297,11 +295,8 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
             co_return Err(stream.error());
         }
         headers.clear();
-        payload.clear();
-        params.clear();
         fullPath.clear();
         MINIHTTP_TRY(co_await stream->readRequest(method, fullPath, headers));
-        MINIHTTP_TRY(co_await stream->readToEnd(payload));
 
 #if !defined(NDEBUG)
         ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
@@ -309,21 +304,10 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
 
         // Process the path if it has params
         auto path = std::string_view { fullPath };
+        auto params = std::string_view {};
         if (auto pos = path.find('?'); pos != std::string_view::npos) {
-            auto left = path.substr(pos + 1);
+            params = path.substr(pos + 1);
             path = path.substr(0, pos);
-            // Split the params by '&'
-            for (auto subRange : std::views::split(left, "&")) {
-                auto item = std::string_view { subRange.begin(), subRange.end() };
-                auto pos = item.find('=');
-                if (pos == std::string_view::npos) { // No '='
-                    params.emplace(item, std::string {});
-                    continue;
-                }
-                auto key = item.substr(0, pos);
-                auto value = item.substr(pos + 1);
-                params.emplace(key, value);
-            }
         }
 
         // Try find the handler
@@ -350,7 +334,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
             .path = path,
             .params = params,
             .headers = headers,
-            .content = payload,
+            .content = BodyStream { *stream },
         };
         auto response = co_await handler(request);
         MINIHTTP_TRY(co_await stream->writeResponse(response.status, response.headers));
@@ -404,14 +388,14 @@ inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
             ::fprintf(stderr, "[minihttp] conn accept %s\n", endpoint.toString().c_str());
 #endif // NDEBUG
 
-            scope.spawn([stream = std::move(stream), r = &router]() -> Task<void> {
-                if (auto res = co_await r.handle(stream); !res) {
+            scope.spawn([](auto stream, auto router) -> Task<void> {
+                if (auto res = co_await router->handle(stream); !res) {
 #if !defined(NDEBUG)
                     auto err = res.error();
                     ::fprintf(stderr, "[minihttp] conn close by %s => %s\n", err.category().name(), err.message().c_str());
 #endif // NDEBUG
                 }
-            });
+            }(std::move(stream), &router));
         }
         co_return {};
     });
@@ -420,29 +404,60 @@ inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
 // Impl the FromRequest concept
 template <>
 struct Parser<Method> {
-    auto parse(Request &request) -> IoResult<Method> {
-        return request.method;
+    auto parse(Request &request) -> IoTask<Method> {
+        co_return request.method;
     }
 };
 
 template <>
-struct Parser<Blob<Buffer> > {
-    auto parse(Request &request) -> IoResult<Blob<Buffer> > {
-        return Blob { request.content };
+struct Parser<Blob<std::vector<std::byte> > > {
+    auto parse(Request &request) -> IoTask<Blob<std::vector<std::byte> > > {
+        auto vec = std::vector<std::byte> {};
+        MINIHTTP_TRY(co_await request.content.readToEnd(vec));
+        co_return Blob { .blob = std::move(vec) };
+    }
+};
+
+template <>
+struct Parser<Blob<BodyStream> > {
+    auto parse(Request &request) -> IoTask<Blob<BodyStream> > {
+        co_return Blob { .blob = request.content };
+    }
+};
+
+template <>
+struct Parser<Text<std::string> > {
+    auto parse(Request &request) -> IoTask<Text<std::string> > {
+        auto str = std::string {};
+        MINIHTTP_TRY(co_await request.content.readToEnd(str));
+        co_return Text { .text = std::move(str) };
     }
 };
 
 template <typename T> requires (std::convertible_to<T, std::string_view>)
 struct Parser<Path<T> > {
-    auto parse(Request &request) -> IoResult<Path<T> > {
-        return Path { T(request.path) };
+    auto parse(Request &request) -> IoTask<Path<T> > {
+        co_return Path { T(request.path) };
     }
 };
 
 template <>
 struct Parser<Query<UrlParams> > {
-    auto parse(Request &request) -> IoResult<Query<UrlParams> > {
-        return Query { UrlParams(request.params) };
+    auto parse(Request &request) -> IoTask<Query<UrlParams> > {
+        // Split the params by '&'
+        auto params = UrlParams {};
+        for (auto subRange : std::views::split(request.params, "&")) {
+            auto item = std::string_view { subRange.begin(), subRange.end() };
+            auto pos = item.find('=');
+            if (pos == std::string_view::npos) { // No '='
+                params.emplace(item, std::string {});
+                continue;
+            }
+            auto key = item.substr(0, pos);
+            auto value = item.substr(pos + 1);
+            params.emplace(key, value);
+        }
+        co_return Query { std::move(params) };
     }
 };
 
