@@ -8,9 +8,12 @@
 using namespace minihttp;
 
 void ilias_main() {
+
+#if defined(_WIN32)
     ::SetConsoleCP(65001);
     ::SetConsoleOutputCP(65001); 
     std::setlocale(LC_ALL, ".utf-8");
+#endif // _WIN32
 
     auto tls = ilias::TlsContext();
     auto url_stream = minihttp::UrlStream("https://www.bilibili.com");

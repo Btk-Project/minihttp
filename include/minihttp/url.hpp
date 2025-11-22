@@ -3,6 +3,7 @@
 #include <charconv>
 #include <optional>
 #include <cassert>
+#include <cstdint>
 #include <cctype>
 #include <string>
 #include <bit>

@@ -9,17 +9,30 @@
 #include <ilias/task.hpp> // TcpListener
 #include <ilias/net.hpp> // TcpListener
 #include <ilias/io.hpp> // Stream, StreamView
+#include <unordered_map>
 #include <functional>
 #include <ranges> // views::split
 #include <string>
-#include <map>
+#include <span>
 
 namespace minihttp::server {
+namespace detail {
+
+// For unordered_map
+struct StringHash {
+    using is_transparent = void;
+
+    auto operator()(std::string_view str) const noexcept -> size_t {
+        return std::hash<std::string_view>{}(str);
+    }
+};
+
+} // namespace detail
 
 using ilias::StreamView;
 using ilias::Stream;
 
-using UrlParams  = std::map<std::string, std::string, std::less<> >;
+using UrlParams  = std::unordered_map<std::string, std::string, detail::StringHash, std::equal_to<> >;
 using BodyStream = StreamView;
 
 // Elements of the request or response
@@ -128,14 +141,46 @@ inline auto makeGenerator(std::vector<std::byte> bytes) -> IoGenerator<BodyChunk
     co_yield BodyChunk { .data = ilias::makeBuffer(bytes) };
 }
 
+// For Handler concepts
+namespace detail {
+    // Utils for check the arguments of the handler
+    template <typename ...Ts>
+    inline constexpr bool AllFromRequest = false;
+
+    template <typename ...Ts>
+    inline constexpr bool AllFromRequest<std::tuple<Ts...> > = (FromRequest<Ts> && ...);
+
+    // Check the handler return a response
+    template <typename T>
+    inline constexpr bool AsyncReturnResponse = false;
+
+    template <typename T>
+    inline constexpr bool AsyncReturnResponse<Task<T> > = ToResponse<T>;
+
+    template <typename T>
+    inline constexpr bool ReturnResponse = ToResponse<T> || AsyncReturnResponse<T>;
+} // namespace detail
+
+/**
+ * @brief Check an object can be used as a router handler
+ * 
+ * @tparam Fn 
+ */
+template <typename Fn>
+concept Handler = 
+    FnLike<Fn> && 
+    detail::ReturnResponse<typename FnTraits<Fn>::ReturnType> &&
+    detail::AllFromRequest<typename FnTraits<Fn>::Arguments>
+;
+
 /**
  * @brief The router, map the path and method to a handler
  * 
  */
 class Router {
 public:
-    Router(const Router &) = default;
-    Router(Router &&) = default;
+    Router(const Router &) = delete;
+    Router(Router &&) = default; // Only allow move
     Router() = default;
 
     /**
@@ -145,12 +190,12 @@ public:
      * @param path 
      * @param handler 
      */
-    template <FnLike Fn>
+    template <Handler Fn>
     auto get(std::string_view path, Fn handler) && -> Router {
         return std::move(*this).route(Method::Get, path, handler);
     }
 
-    template <FnLike Fn>
+    template <Handler Fn>
     auto post(std::string_view path, Fn handler) && -> Router {
         return std::move(*this).route(Method::Post, path, handler);
     }
@@ -164,28 +209,10 @@ public:
      * @param handler 
      * @return Router 
      */
-    template <FnLike Fn>
+    template <Handler Fn>
     auto route(Method method, std::string_view path, Fn handler) && -> Router;
 private:
-    using HttpStream = Http1Stream<StreamView>;
     using DynHandler = std::function<Task<Response> (Request)>;
-
-    // Utils for check the arguments of the handler
-    template <typename ...Ts>
-    static constexpr bool isAllFromRequest = false;
-
-    template <typename ...Ts>
-    static constexpr bool isAllFromRequest<std::tuple<Ts...> > = (FromRequest<Ts> && ...);
-
-    // Check the handler return a response
-    template <typename T>
-    static constexpr bool isAsyncReturnResponse = false;
-
-    template <typename T>
-    static constexpr bool isAsyncReturnResponse<Task<T> > = ToResponse<T>;
-
-    template <typename T>
-    static constexpr bool isReturnResponse = ToResponse<T> || isAsyncReturnResponse<T>;
 
     template <typename Tuple, size_t ...N>
     static auto parseRequest(Request &request, std::index_sequence<N...>);
@@ -193,30 +220,28 @@ private:
     template <typename ...Args>
     static auto parseRequestImpl(Request &request) -> IoTask<std::tuple<Args...> >;
 
+    auto findHandler(Method method, std::string_view path) -> DynHandler *;
+    auto addHandler(Method method, std::string_view path, DynHandler handler) -> void;
     auto onRequest404(Request) -> Task<Response>;
     auto handle(StreamView stream) -> IoTask<void>;
 
-    std::map<
-        std::string,
-        std::map<
-            Method,
-            DynHandler
-        >,
-        std::less<>
-    > mHandlers; // Mapping path -> (method: handler)
+    struct TrieNode {
+        std::map<std::string, TrieNode, std::less<> > children;
+        std::map<Method, DynHandler> handlers;
+        bool isWildcard = false;
+    };
+
+    TrieNode mRoot; // The root of the trie (/)
 friend auto serve(ilias::TcpListener, Router) -> IoTask<void>;
 };
 
-template <FnLike Fn>
-inline auto Router::route(Method method, std::string_view pathView, Fn handler) && -> Router {
+template <Handler Fn>
+inline auto Router::route(Method method, std::string_view pathView, Fn rawHandler) && -> Router {
     // Check all arguments is FromRequest
     using Arguments = typename FnTraits<Fn>::Arguments;
     using ReturnType = typename FnTraits<Fn>::ReturnType;
-    static_assert(isAllFromRequest<Arguments>, "All arguments of the handler must has FromRequest concept");
-    static_assert(isReturnResponse<ReturnType>, "The handler return type must has ToResponse concept");
 
-    auto path = std::string(pathView);
-    mHandlers[path][method] = [h = std::move(handler)](Request request) -> Task<Response> {
+    auto handler = [h = std::move(rawHandler)](Request request) -> Task<Response> {
         auto sequence = std::make_index_sequence<std::tuple_size_v<Arguments> >();
         auto args = co_await parseRequest<Arguments>(request, sequence);
         if (!args) { // Failed to parse the arguments
@@ -226,8 +251,8 @@ inline auto Router::route(Method method, std::string_view pathView, Fn handler) 
             };
         }
 
-        // Invoke the handler
-        if constexpr (isAsyncReturnResponse<ReturnType>) {
+        // Invoke the handler 
+        if constexpr (detail::AsyncReturnResponse<ReturnType>) {
             if constexpr (std::is_same_v<ReturnType, Task<void> >) {
                 co_await std::apply(h, std::move(*args));
                 co_return Response {};
@@ -251,13 +276,15 @@ inline auto Router::route(Method method, std::string_view pathView, Fn handler) 
             // The handler is sync
         }
     };
+
+    addHandler(method, pathView, std::move(handler));
     return std::move(*this);
 }
 
 // Implmentation
 template <typename Tuple, size_t ...N>
 inline auto Router::parseRequest(Request &request, std::index_sequence<N...>) {
-    if constexpr (sizeof...(N) == 0) {
+    if constexpr (sizeof...(N) == 0) { // No arguments, just return
         struct Awaiter {
             auto await_ready() { return true; }
             auto await_suspend(std::coroutine_handle<>) { return false; }
@@ -274,8 +301,11 @@ template <typename ...Args>
 inline auto Router::parseRequestImpl(Request &request) -> IoTask<std::tuple<Args...> > {
     // Parse the arguments
     try {
-        co_return std::tuple { // Because we can't check error and return in ... so use exception here
-            ((co_await Parser<Args>{}.parse(request)).value())... // Just parse and unwrap the result
+        auto unwrap = [](auto result) { // Used for avoid gcc bug error: insufficient contextual information to determine type :(
+            return std::move(result).value();
+        };
+        co_return std::tuple<Args...> { // Because we can't check error and return in ... so use exception here
+            unwrap(co_await Parser<Args>{}.parse(request))... // Just parse and unwrap the result
         };
     }
     catch (ilias::BadResultAccess<std::error_code> &e) { // Failed to parse the arguments
@@ -309,24 +339,14 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
             params = path.substr(pos + 1);
             path = path.substr(0, pos);
         }
+        else {
+        }
 
         // Try find the handler
-        auto &handler = [&]() -> DynHandler & {
-            do {
-                auto it = mHandlers.find(path);
-                if (it == mHandlers.end()) {
-                    break;
-                }
-                auto &[_, methods] = *it;
-                auto it2 = methods.find(method);
-                if (it2 == methods.end()) {
-                    break;
-                }
-                return it2->second;
-            }
-            while (false);
-            return defaultHandler;
-        }();
+        auto handler = findHandler(method, path);
+        if (!handler) {
+            handler = &defaultHandler;
+        }
 
         // Invoke it
         auto request = Request {
@@ -336,7 +356,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
             .headers = headers,
             .content = BodyStream { *stream },
         };
-        auto response = co_await handler(request);
+        auto response = co_await (*handler)(request);
         MINIHTTP_TRY(co_await stream->writeResponse(response.status, response.headers));
         if (response.content) { // If the response has content
             ilias_for_await(auto &chunk, response.content) { // Write all the content
@@ -361,6 +381,74 @@ inline auto Router::onRequest404(Request request) -> Task<Response> {
     };
 }
 
+inline auto Router::addHandler(Method method, std::string_view path, DynHandler handler) -> void {
+    // Split into /
+    // '/root' -> ["root"]
+    // '/root/' -> ["root", ""]
+    // '/' -> [""]
+    if (!path.starts_with('/')) {
+        MINIHTTP_THROW(std::invalid_argument("Invalid path: " + std::string(path) + ", Path should start with '/'"));
+    }
+    path.remove_prefix(1);
+    auto curNode = &mRoot;
+    auto emptyOnce = false; // Check duplicate '/'
+    auto wildcard = false; // CHeck '*'
+    auto buffer = std::string {};
+    for (auto subRange : std::views::split(path, '/')) {
+        auto subPath = std::string_view { subRange.begin(), subRange.end() };
+        if (subPath.empty()) {
+            if (emptyOnce) { // '/root//'
+                MINIHTTP_THROW(std::invalid_argument("Invalid path: " + std::string(path) + ", Path can't have duplicate '/'"));
+            }
+            emptyOnce = true;
+            continue;
+        }
+        if (subPath == "*") {
+            wildcard = true;
+            continue;
+        }
+        // Make the buffer
+        buffer.assign(subPath);
+        auto [it, insert] = curNode->children.insert_or_assign(buffer, TrieNode {});
+        // Move it
+        curNode = &it->second;
+    }
+    curNode->handlers.emplace(method, std::move(handler));
+    curNode->isWildcard = wildcard;
+}
+
+inline auto Router::findHandler(Method method, std::string_view path) -> DynHandler * {
+    if (!path.starts_with('/')) {
+        return nullptr;
+    }
+    path.remove_prefix(1);
+    auto curNode = &mRoot;
+    auto emptyOnce = false;
+    for (auto subRange : std::views::split(path, '/')) {
+        auto subPath = std::string_view { subRange.begin(), subRange.end() };
+        if (subPath.empty()) {
+            if (emptyOnce) { // '/root//'
+                return nullptr;
+            }
+            emptyOnce = true;
+            continue;
+        }
+        if (curNode->isWildcard) {
+            break;
+        }
+        auto it = curNode->children.find(subPath);
+        if (it == curNode->children.end()) {
+            return nullptr;
+        }
+        curNode = &it->second;
+    }
+    auto it = curNode->handlers.find(method);
+    if (it != curNode->handlers.end()) {
+        return &it->second;
+    }
+    return nullptr;
+}
+
 /**
  * @brief Begin serving the router
  * 
@@ -369,13 +457,6 @@ inline auto Router::onRequest404(Request request) -> Task<Response> {
  * @return IoTask<void> 
  */
 inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
-
-#if !defined(NDEBUG)
-    for (auto &[url, handlers] : router.mHandlers) {
-
-    }
-#endif // NDEBUG
-
     co_return co_await ilias::TaskScope::enter([&](auto &scope) -> IoTask<void> {
         while (true) {
             auto res = co_await listener.accept();
@@ -446,16 +527,16 @@ struct Parser<Query<UrlParams> > {
     auto parse(Request &request) -> IoTask<Query<UrlParams> > {
         // Split the params by '&'
         auto params = UrlParams {};
-        for (auto subRange : std::views::split(request.params, "&")) {
+        for (auto subRange : std::views::split(request.params, '&')) {
             auto item = std::string_view { subRange.begin(), subRange.end() };
             auto pos = item.find('=');
             if (pos == std::string_view::npos) { // No '='
-                params.emplace(item, std::string {});
+                params.emplace(Url::decodeComponent(item), std::string {});
                 continue;
             }
             auto key = item.substr(0, pos);
             auto value = item.substr(pos + 1);
-            params.emplace(key, value);
+            params.emplace(Url::decodeComponent(key), Url::decodeComponent(value));
         }
         co_return Query { std::move(params) };
     }

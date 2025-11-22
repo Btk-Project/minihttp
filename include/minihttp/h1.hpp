@@ -38,7 +38,7 @@ public:
      * @return IoTask<Http1Stream<T> > 
      */
     auto sendStream() -> IoTask<Http1Stream<T> > {
-        return newStream();
+        return newStream(false);
     }
 
     /**
@@ -47,7 +47,7 @@ public:
      * @return IoTask<Http1Stream<T> > 
      */
     auto recvStream() -> IoTask<Http1Stream<T> > {
-        return newStream();
+        return newStream(true);
     }
 
     /**
@@ -87,7 +87,7 @@ public:
         return std::move(mStream);
     }
 private:
-    auto newStream() -> IoTask<Http1Stream<T> >;
+    auto newStream(bool server) -> IoTask<Http1Stream<T> >;
 
     ilias::BufStream<T> mStream;
     ilias::Event mIdleEvent;
@@ -134,7 +134,7 @@ public:
         return mCon != nullptr;
     }
 private:
-    explicit Http1Stream(Http1Connection<T> *con);
+    explicit Http1Stream(Http1Connection<T> *con, bool server);
 
     auto stream() -> ilias::BufStream<T> & { return mCon->mStream; }
     auto readHeaders(Headers &header) -> IoTask<void>;
@@ -145,6 +145,7 @@ private:
     // State
     std::optional<Method> mMethod;
     bool mKeepAlive = false;
+    bool mServer = false; // Did this stream is used for server (recv mode)
 
     // Read fields
     struct {
@@ -170,18 +171,18 @@ friend class Http1Connection;
 
 // Implmentation
 template <Stream T>
-auto Http1Connection<T>::newStream() -> IoTask<Http1Stream<T> > {
+auto Http1Connection<T>::newStream(bool server) -> IoTask<Http1Stream<T> > {
     if (!mIdleEvent.isSet()) {
         co_return Err(IoError::WouldBlock);
     }
     if (!mIsOpen) {
         co_return Err(IoError::ConnectionReset);
     }
-    co_return Http1Stream<T>{this};
+    co_return Http1Stream<T>{this, server};
 }
 
 template <Stream T>
-Http1Stream<T>::Http1Stream(Http1Connection<T> *con) : mCon(con) {
+Http1Stream<T>::Http1Stream(Http1Connection<T> *con, bool server) : mCon(con), mServer(server) {
     mCon->mIdleEvent.clear(); // Not idle now
 }
 
@@ -190,6 +191,7 @@ Http1Stream<T>::Http1Stream(Http1Stream<T> &&other) :
     mCon(other.mCon),
     mMethod(other.mMethod),
     mKeepAlive(other.mKeepAlive),
+    mServer(other.mServer),
     mRead(other.mRead),
     mWrite(other.mWrite)
 {
@@ -205,6 +207,7 @@ auto Http1Stream<T>::operator =(Http1Stream<T> &&other) -> Http1Stream<T> & {
     mCon = other.mCon;
     mMethod = other.mMethod;
     mKeepAlive = other.mKeepAlive;
+    mServer = other.mServer;
     mRead = other.mRead;
     mWrite = other.mWrite;
     other.mCon = nullptr;
@@ -414,6 +417,9 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
 template <Stream T>
 auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
     using namespace ilias::literals; // _bin
+    if (buffer.empty()) {
+        co_return 0;
+    }
     if (!mWrite.headerEnd) {
         if (auto res = co_await stream().writeAll("Transfer-Encoding: chunked\r\n\r\n"_bin); !res) {
             co_return Err(res.error());
@@ -456,7 +462,13 @@ template <Stream T>
 auto Http1Stream<T>::writeEnd() -> IoTask<void> {
     using namespace ilias::literals; // _bin
     if (!mWrite.headerEnd) {
-        if (auto res = co_await stream().writeAll("\r\n"_bin); !res) {
+        auto buffer = "\r\n"_bin;
+        if (mServer) { // If we are server
+            if (mMethod != Method::Head) { // Check this method can have body and then mark it as empty
+                buffer = "Content-Length: 0\r\n\r\n"_bin; // No body
+            }
+        }
+        if (auto res = co_await stream().writeAll(buffer); !res) {
             co_return Err(res.error());
         }
     }

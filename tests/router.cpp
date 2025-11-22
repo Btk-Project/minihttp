@@ -48,10 +48,17 @@ void ilias_main() {
             }
             return {std::move(content)};
         })
+        .get("/wildcard/*/", [](Path<std::string> path) -> Text<std::string> {
+            auto &[p] = path;
+            return { std::move(p) };
+        })
     ;
-    auto listener = (co_await ilias::TcpListener::bind("127.0.0.1:25565")).value();
+    auto setter = [](ilias::SocketView socket) {
+        return socket.setOption(ilias::sockopt::ReuseAddress(true));
+    };
+    auto listener = (co_await ilias::TcpListener::bind("127.0.0.1:25565", SOMAXCONN, setter)).value();
     auto [res, stop] = co_await ilias::whenAny(
-        serve(std::move(listener), router),
+        serve(std::move(listener), std::move(router)),
         ilias::signal::ctrlC()
     );
     if (res && !res->has_value()) {

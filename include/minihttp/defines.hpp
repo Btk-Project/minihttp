@@ -11,6 +11,8 @@
     #define MINIHTTP_API ILIAS_EXPORT
 #endif // _MINIHTTP_SOURCE_
 
+#define MINIHTTP_THROW(...) \
+    throw __VA_ARGS__
 #define MINIHTTP_TRY(...) \
     if (auto res = __VA_ARGS__; !res) co_return Err(res.error()) 
 
