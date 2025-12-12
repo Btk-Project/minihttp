@@ -28,7 +28,8 @@ class Http1Stream;
 template <Stream T>
 class Http1Connection final {
 public:
-    explicit Http1Connection(T stream) : mStream(std::move(stream)) { mIdleEvent.set(); }
+    explicit Http1Connection(ilias::BufStream<T> stream) : mStream(std::move(stream)) { mIdleEvent.set(); }
+    explicit Http1Connection(T stream) : Http1Connection(ilias::BufStream<T>(std::move(stream))) {}
     Http1Connection(Http1Connection<T> &&) = delete;
     ~Http1Connection() = default;
 
@@ -124,7 +125,7 @@ public:
     auto shutdown() -> IoTask<void>;
 
     auto writeEnd() -> IoTask<void>;
-    auto writeRequest(Method method, std::string_view path, Headers &header) -> IoTask<void>;
+    auto writeRequest(Method method, std::string_view path, const Headers &header) -> IoTask<void>;
     auto writeResponse(Status status, const Headers &header) -> IoTask<void>;
 
     auto operator =(const Http1Stream<T> &) -> Http1Stream<T> & = delete;
@@ -259,7 +260,7 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
                 }
                 size_t size = 0;
                 if (std::from_chars(line->data(), line->data() + line->size(), size, 16).ec != std::errc()) {
-                    co_return Err(HttpError::InvalidChunkFormat);
+                    co_return Err(HttpError::BadChunkFormat);
                 }
                 mRead.chunkedSize = size;
                 mRead.chunkLeft = size;
@@ -282,7 +283,7 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
                     co_return Err(res.error());
                 }
                 if (delim != std::to_array({std::byte{'\r'}, std::byte{'\n'}})) {
-                    co_return Err(HttpError::InvalidChunkFormat);
+                    co_return Err(HttpError::BadChunkFormat);
                 }
                 if (mRead.chunkedSize != 0) {
                     mRead.chunkedSize = std::nullopt;
@@ -301,7 +302,7 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
         }
         co_return res;
     }
-    co_return Err(HttpError::InvalidState);
+    co_return Err(HttpError::BadState);
 }
 
 template <Stream T>
@@ -319,21 +320,21 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
         std::string_view m, p, v; // Method, path, version
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
         m = view.substr(0, pos);
         view.remove_prefix(pos + 1);
 
         pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
         p = view.substr(0, pos);
         view.remove_prefix(pos + 1);
 
         v = view;
         if (v != "HTTP/1.1") {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
 
         if (auto res = stringToMethod(m); res) {
@@ -341,7 +342,7 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
             method = *res;
         }
         else {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
 
         path.assign(p);
@@ -363,7 +364,7 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
     // K:V\r\n
     // \r\n
     if (!mWrite.end) { // The request must be send, otherwise we can't read the response
-        co_return Err(HttpError::InvalidState);
+        co_return Err(HttpError::BadState);
     }
     auto line = co_await stream().getline("\r\n");
     if (!line) {
@@ -375,27 +376,27 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
         std::string_view v, s, r; // Version, status, reason
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
         v = view.substr(0, pos);
         view.remove_prefix(pos + 1);
 
         pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
         s = view.substr(0, pos); // Status
         view.remove_prefix(pos + 1);
 
         r = view; // Reason
         if (v != "HTTP/1.1") {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
 
         // Parse the status
         int statusCode = 0;
         if (std::from_chars(s.data(), s.data() + s.size(), statusCode).ec != std::errc{}) {
-            co_return Err(HttpError::InvalidLine);
+            co_return Err(HttpError::BadLine);
         }
         status = static_cast<Status>(statusCode);
     }
@@ -483,7 +484,7 @@ auto Http1Stream<T>::writeEnd() -> IoTask<void> {
 }
 
 template <Stream T>
-auto Http1Stream<T>::writeRequest(Method method, std::string_view path, Headers &header) -> IoTask<void> {
+auto Http1Stream<T>::writeRequest(Method method, std::string_view path, const Headers &header) -> IoTask<void> {
     // Method path HTTP/1.1\r\n
     // K:V\r\n
     // Add the final \r\n in writeEnd()
@@ -547,7 +548,7 @@ auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
         view.remove_suffix(2); // Remove \r\n
         auto pos = view.find(':');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::InvalidHeader);
+            co_return Err(HttpError::BadHeader);
         }
         auto key = trim(view.substr(0, pos));
         auto val = trim(view.substr(pos + 1));
@@ -563,7 +564,7 @@ auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
     else if (auto str = header.value(Headers::ContentLength); !str.empty()) {
         size_t len = 0;
         if (std::from_chars(str.data(), str.data() + str.size(), len).ec != std::errc{}) {
-            co_return Err(HttpError::InvalidHeader);
+            co_return Err(HttpError::BadHeader);
         }
         if (len == 0) {
             mRead.eof = true;
@@ -593,7 +594,7 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
     else if (auto str = header.value(Headers::ContentLength); !str.empty()) { // User specified Content-Length
         size_t len = 0;
         if (std::from_chars(str.data(), str.data() + str.size(), len).ec != std::errc{}) {
-            co_return Err(HttpError::InvalidHeader);
+            co_return Err(HttpError::BadHeader);
         }
         mWrite.contentLength = len;
         mWrite.payload = true;

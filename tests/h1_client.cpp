@@ -16,16 +16,16 @@ void ilias_main() {
 #endif // _WIN32
 
     auto tls = ilias::TlsContext();
-    auto url_stream = minihttp::UrlStream("https://www.bilibili.com");
+    auto url_stream = minihttp::UrlStream("https://www.baidu.com");
     url_stream.setTlsContext(tls);
-    if (!co_await url_stream.connect()) {
-        co_return;
-    }
+    // if (!co_await url_stream.connect()) {
+    //     co_return;
+    // }
     auto conn = minihttp::Http1Connection(std::move(url_stream));
     auto stream = (co_await conn.sendStream()).value();
 
     auto sendHeaders = minihttp::Headers {
-        {"Host", "www.bilibili.com"},
+        {"Host", "www.baidu.com"},
     };
     (co_await stream.writeRequest(Method::Get, "/", sendHeaders)).value();
     (co_await stream.writeEnd()).value();

@@ -18,7 +18,24 @@ public:
     constexpr HttpErrorCategory() noexcept {};
 #endif // _MSV_VER
 
-    auto name() const noexcept -> const char* override;
+    auto name() const noexcept -> const char * override;
+    auto message(int code) const -> std::string override;
+};
+
+/**
+ * @brief The WebSocket Error Category
+ * 
+ */
+class WsErrorCategory final : public std::error_category {
+public:
+
+#if defined(_MSC_VER)
+    constexpr WsErrorCategory() noexcept : std::error_category(0x114514 + 0x1919810 + 0x10080) {}
+#else
+    constexpr WsErrorCategory() noexcept {};
+#endif // _MSV_VER
+
+    auto name() const noexcept -> const char * override;
     auto message(int code) const -> std::string override;
 };
 
@@ -26,23 +43,50 @@ public:
  * @brief The Http Error
  * 
  */
-enum class HttpError {
-    InvalidHeader,
-    InvalidLine, // The First line of the request is invalid
-    InvalidState, // The current state of the HttpStream is invalid
-    InvalidChunkFormat, // The chunk size string is invalid
+enum class HttpError : int {
+    BadHeader,
+    BadLine, // The First line of the request is Bad
+    BadState, // The current state of the HttpStream is Bad
+    BadChunkFormat, // The chunk size string is Bad
+    MissingHostHeader, // The Host header is missing
+};
+
+/**
+ * @brief The WebSocket Error
+ * 
+ */
+enum class WsError : int {
+    BadHandshake,
+    BadFrame, // The frame is Bad
+    BadState, // The current state of the WebSocket is bad
+    Closed, // The WebSocket connection is closed
 };
 
 inline auto HttpErrorCategory::name() const noexcept -> const char* {
-    return "minihttp";
+    return "minihttp::HttpError";
 }
 
 inline auto HttpErrorCategory::message(int code) const -> std::string {
     switch (HttpError(code)) {
-        case HttpError::InvalidHeader: return "Invalid Header";
-        case HttpError::InvalidLine: return "Invalid Line";
-        case HttpError::InvalidState: return "Invalid State";
-        case HttpError::InvalidChunkFormat: return "Invalid Chunk Format";
+        case HttpError::BadHeader: return "Bad Header";
+        case HttpError::BadLine: return "Bad Line";
+        case HttpError::BadState: return "Bad State";
+        case HttpError::BadChunkFormat: return "Bad Chunk Format";
+        case HttpError::MissingHostHeader: return "Missing Host Header";
+        default: return "Unknown Error";
+    }
+}
+
+inline auto WsErrorCategory::name() const noexcept -> const char* {
+    return "minihttp::WsError";
+}
+
+inline auto WsErrorCategory::message(int code) const -> std::string {
+    switch (WsError(code)) {
+        case WsError::BadHandshake: return "Bad Handshake";
+        case WsError::BadFrame: return "Bad Frame";
+        case WsError::BadState: return "Bad State";
+        case WsError::Closed: return "Closed";
         default: return "Unknown Error";
     }
 }
@@ -53,7 +97,15 @@ inline auto make_error_code(HttpError error) noexcept -> std::error_code {
     return {static_cast<int>(error), category};
 }
 
+inline auto make_error_code(WsError error) noexcept -> std::error_code {
+    static constinit WsErrorCategory category;
+    return {static_cast<int>(error), category};
+}
+
 } // namespace minihttp
 
 template <>
 struct std::is_error_code_enum<minihttp::HttpError> : std::true_type {};
+
+template <>
+struct std::is_error_code_enum<minihttp::WsError> : std::true_type {};

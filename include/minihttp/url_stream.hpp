@@ -24,6 +24,10 @@ public:
         requires (std::convertible_to<T, Url>)
     UrlStream(T &&value) : mUrl(std::forward<T>(value)) {}
 
+    template <typename T> 
+        requires (std::convertible_to<T, Url>)
+    UrlStream(ilias::TlsContext &ctxt, T &&value) : mTlsCtxt(&ctxt), mUrl(std::forward<T>(value)) {}
+
     /**
      * @brief Do the connect to the url
      * 
@@ -36,7 +40,10 @@ public:
         auto scheme = mUrl.scheme();
         auto port = 0;
         auto tls = false;
-        if (scheme == "http" || scheme == "ws") {
+        if (auto p = mUrl.port(); p) {
+            port = *p;
+        }
+        else if (scheme == "http" || scheme == "ws") {
             port = 80;
         }
         else if (scheme == "https" || scheme == "wss") {
@@ -55,26 +62,26 @@ public:
             co_return Err(addr.error());
         }
 
-        ilias::TcpClient client;
+        ilias::TcpStream tcp;
         std::error_code lastErr;
         for (auto endpoint : addr->endpoints()) {
-            auto res = co_await ilias::TcpClient::connect(endpoint);
+            auto res = co_await ilias::TcpStream::connect(endpoint);
             if (!res) {
                 lastErr = res.error();
                 continue;
             }
-            client = std::move(res.value());
+            tcp = std::move(res.value());
             break;
         }
-        if (!client) {
+        if (!tcp) {
             co_return Err(lastErr);
         }
         if (!tls) { // Done
-            mStorage = std::move(client);
+            mStorage = std::move(tcp);
             co_return {};
         }
         // We need to do the tls handshake
-        ilias::TlsStream stream {*mTlsCtxt, std::move(client)};
+        ilias::TlsStream stream {*mTlsCtxt, std::move(tcp)};
         stream.setHostname(mUrl.host());
         if (auto res = co_await stream.handshake(); !res) {
             co_return Err(res.error());
@@ -85,14 +92,21 @@ public:
 
     // Readable
     auto read(MutableBuffer buffer) -> IoTask<size_t> {
+        // Lazy connect
+        const auto fn = [](auto self, MutableBuffer buffer) -> IoTask<size_t> {
+            if (auto res = co_await self->connect(); !res) {
+                co_return Err(res.error());
+            }
+            co_return co_await self->read(buffer);
+        };
         const auto visitor = Overloads {
             [&](std::monostate) -> IoTask<size_t> {
-                co_return Err(IoError::SocketIsNotConnected);
+                return fn(this, buffer);
             },
-            [&](ilias::TcpClient &stream) -> IoTask<size_t> {
+            [&](ilias::TcpStream &stream) -> IoTask<size_t> {
                 return stream.read(buffer);
             },
-            [&](ilias::TlsStream<ilias::TcpClient> &stream) -> IoTask<size_t> {
+            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<size_t> {
                 return stream.read(buffer);  
             }
         };
@@ -101,14 +115,21 @@ public:
 
     // Writable
     auto write(Buffer buffer) -> IoTask<size_t> {
+        // Lazy connect
+        const auto fn = [](auto self, Buffer buffer) -> IoTask<size_t> {
+            if (auto res = co_await self->connect(); !res) {
+                co_return Err(res.error());
+            }
+            co_return co_await self->write(buffer);
+        };
         const auto visitor = Overloads {
             [&](std::monostate) -> IoTask<size_t> {
-                co_return Err(IoError::SocketIsNotConnected);
+                return fn(this, buffer);
             },
-            [&](ilias::TcpClient &stream) -> IoTask<size_t> {
+            [&](ilias::TcpStream &stream) -> IoTask<size_t> {
                 return stream.write(buffer);
             },
-            [&](ilias::TlsStream<ilias::TcpClient> &stream) -> IoTask<size_t> {
+            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<size_t> {
                 return stream.write(buffer);
             }
         };
@@ -120,10 +141,10 @@ public:
             [&](std::monostate) -> IoTask<void> {
                 co_return Err(IoError::SocketIsNotConnected);
             },
-            [&](ilias::TcpClient &stream) -> IoTask<void> {
+            [&](ilias::TcpStream &stream) -> IoTask<void> {
                 return stream.flush();
             },
-            [&](ilias::TlsStream<ilias::TcpClient> &stream) -> IoTask<void> {
+            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
                 return stream.flush();
             }
         };
@@ -135,10 +156,10 @@ public:
             [](std::monostate) -> IoTask<void> {
                 co_return Err(IoError::SocketIsNotConnected);
             },
-            [&](ilias::TcpClient &stream) -> IoTask<void> {
+            [&](ilias::TcpStream &stream) -> IoTask<void> {
                 return stream.shutdown();
             },
-            [&](ilias::TlsStream<ilias::TcpClient> &stream) -> IoTask<void> {
+            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
                 return stream.shutdown();
             }
         };
@@ -146,15 +167,15 @@ public:
     }
 
     // Layered
-    auto nextLayer() -> ilias::TcpClient & {
+    auto nextLayer() -> ilias::TcpStream & {
         const auto visitor = Overloads {
-            [](std::monostate) -> ilias::TcpClient & {
+            [](std::monostate) -> ilias::TcpStream & {
                 throw std::runtime_error("Socket is not connected");
             },
-            [&](ilias::TcpClient &stream) -> ilias::TcpClient & {
+            [&](ilias::TcpStream &stream) -> ilias::TcpStream & {
                 return stream;
             },
-            [&](ilias::TlsStream<ilias::TcpClient> &stream) -> ilias::TcpClient & {
+            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> ilias::TcpStream & {
                 return stream.nextLayer();
             },
         };
@@ -171,6 +192,9 @@ public:
         return mUrl;
     }
 
+    // Assign
+    auto operator =(UrlStream &&other) -> UrlStream & = default;
+
     // Check if the stream is connected
     explicit operator bool() const noexcept {
         return !std::holds_alternative<std::monostate>(mStorage);
@@ -178,12 +202,12 @@ public:
 private:
     std::variant<
         std::monostate, // Empty state
-        ilias::TcpClient, // Http & ws
-        ilias::TlsStream<ilias::TcpClient> // Https & wss
+        ilias::TcpStream, // Http & ws
+        ilias::TlsStream<ilias::TcpStream> // Https & wss
     > mStorage;
 
-    Url mUrl;
     ilias::TlsContext *mTlsCtxt = nullptr;
+    Url mUrl;
 };
 
 } // namespace minihttp
