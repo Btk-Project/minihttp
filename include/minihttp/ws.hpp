@@ -8,8 +8,10 @@
 #include <ilias/net.hpp>
 #include <ilias/io.hpp>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <ranges>
+#include <vector>
 
 namespace minihttp {
 
@@ -39,6 +41,8 @@ struct Frame {
     uint8_t payloadLen : 7 = 0;
 };
 
+static_assert(sizeof(Frame) == 2, "Frame should be 2 bytes");
+
 /**
  * @brief The websocket close event
  * 
@@ -50,8 +54,8 @@ struct CloseEvent {
 };
 
 enum MessageType : uint8_t {
-    TextMessage   = 1,
-    BinaryMessage = 2,
+    Text   = 1,
+    Binary = 2,
 };
 
 enum CloseCode   : uint16_t {
@@ -72,10 +76,26 @@ enum CloseCode   : uint16_t {
     TlsHandshake            = 1015,  
 };
 
+enum State {
+    Uninitialized,
+    Open,       // We are open
+    Closing,    // We are closing (peer or self request to close, but the close frame is not sent yet)
+    Closed,
+};
+
 // Key for masking
 using MaskKey = std::array<std::byte, 4>;
 
-static_assert(sizeof(Frame) == 2, "Frame should be 2 bytes");
+// Mask utils
+inline auto applyMask(MutableBuffer buffer, const MaskKey &maskKey, size_t offset = 0) -> void {
+    if (maskKey == MaskKey {}) { // All zeros, no need to mask
+        return;
+    }
+
+    for (auto [idx, b] : buffer | std::views::enumerate) {
+        b ^= maskKey[(offset + idx) % 4];
+    }
+}
 
 }; // namespace ws
 
@@ -86,6 +106,7 @@ using ilias::Stream;
 using WsMessageType = ws::MessageType;
 using WsCloseEvent = ws::CloseEvent;
 using WsCloseCode = ws::CloseCode;
+using WsState = ws::State;
 
 template <Stream T>
 class WsMessageReader;
@@ -123,6 +144,54 @@ public:
      */
     auto open(std::string_view path, Headers headers) -> IoTask<void>;
 
+    // NOTE: The reading / writing functions can be called concurrently (it is duplex)
+    // Reading
+    // Streaming message
+    /**
+     * @brief Start reading an new message
+     * 
+     * @return IoTask<WsMessageReader<T> > 
+     */
+    auto readMessage() -> IoTask<WsMessageReader<T> >;
+
+    // Single message
+    /**
+     * @brief Read a single message
+     * 
+     * @param buffer The buffer to read 
+     * @param type The type of the message
+     * @return IoTask<size_t> The size of the message
+     */
+    auto readContent(std::vector<std::byte> &buffer, WsMessageType &type) -> IoTask<size_t>;
+
+    // Writing
+    // Single message
+    /**
+     * @brief Write a single message
+     * 
+     * @param buffer The buffer to write
+     * @param type The type of the message
+     * @return IoTask<void> 
+     */
+    auto writeContent(Buffer buffer, WsMessageType type) -> IoTask<void>;
+
+    // Streaming message
+    /**
+     * @brief Start writing an new message
+     * 
+     * @param type 
+     * @return IoTask<WsMessageWriter<T> > 
+     */
+    auto writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T> >;
+
+    /**
+     * @brief Write a single text message
+     * 
+     * @param text The text to write
+     * @return IoTask<void> 
+     */
+    auto writeText(std::string_view text) -> IoTask<void>;
+
     /**
      * @brief Shutdown the websocket, doing graceful close
      * 
@@ -133,19 +202,12 @@ public:
     auto shutdown(uint16_t code = WsCloseCode::NormalClosure, std::string_view message = {}) -> IoTask<void>;
 
     /**
-     * @brief Start reading an new message
+     * @brief Flush the output buffer
      * 
-     * @return IoTask<WsMessageReader<T> > 
+     * @return IoTask<void> 
      */
-    auto readMessage() -> IoTask<WsMessageReader<T> >;
-
-    /**
-     * @brief Start writing an new message
-     * 
-     * @param type 
-     * @return IoTask<WsMessageWriter<T> > 
-     */
-    auto writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T> >;
+    auto flush() -> IoTask<void>;
+    // Writing End
 
     // Operators
     auto operator =(const WebSocket &) -> WebSocket & = delete;
@@ -156,18 +218,14 @@ private:
     auto writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void>;
     auto readFrame(ws::Frame &frame, ws::MaskKey &key, size_t &payloadLen) -> IoTask<void>;
 
-    enum State {
-        Uninitialized,
-        ClientOpen, // We are the client
-        ServerOpen, // We are the server
-        Closed,
-    };
-
     ilias::BufStream<T>           mStream;
     std::unique_ptr<std::mt19937> mRandom; // For generating the Sec-WebSocket-Key & mask
     std::unique_ptr<ilias::Mutex> mWriteMutex; // For protecting the write
     std::optional<WsCloseEvent>   mCloseEvent; // The close event
-    State                         mState = State::Uninitialized;
+    bool                          mIsClient = false; // Is this websocket is opened as an client
+    bool                          mHasWriter = false; // Is there an writer alive?
+    bool                          mHasReader = false; // Is there an reader alive?
+    WsState                       mState = WsState::Uninitialized;
 friend class WsMessageReader<T>;
 friend class WsMessageWriter<T>;
 };
@@ -186,17 +244,42 @@ public:
 
     // Readable concept
     auto read(MutableBuffer buffer) -> IoTask<size_t>;
-private:
-    WsMessageReader(WebSocket<T> *ws, WsMessageType type, bool isClient) : mWs(ws), mType(type), mIsClient(isClient) {}
 
-    WebSocket<T> *mWs = nullptr;
+    // Operators...
+    auto operator =(const WsMessageReader &) -> WsMessageReader & = delete;
+    auto operator =(WsMessageReader &&other) -> WsMessageReader & = default;
+
+    explicit operator bool() const noexcept { return bool(mWs); }
+private:
+    explicit WsMessageReader(WebSocket<T> *ws, WsMessageType type, ws::MaskKey key, size_t len, bool isClient) : 
+        mWs(ws), mType(type), mKey(key), mPayloadLen(len), mIsClient(isClient)
+    {
+        mWs->mHasReader = true;
+    }
+
+    struct Deleter {
+        bool eof = false;
+        auto operator()(WebSocket<T> *ws) const -> void {
+            if (!eof) {
+                ws->mState = WsState::Closed; // Illegal state, mark as closed
+            }
+            ws->mHasReader = false;
+        }
+    };
+    using WebSocketRef = std::unique_ptr<WebSocket<T>, Deleter>;
+
+    WebSocketRef  mWs = nullptr;
     WsMessageType mType = WsMessageType::TextMessage;
+    ws::MaskKey   mKey = {};
+    size_t        mReaded = 0;
+    size_t        mPayloadLen = 0;
     bool          mIsClient = false;
 friend class WebSocket<T>;
 };
 
 /**
- * @brief The writer for an single websocket message, the user should call flush() end and send the message, the websocket will be broken
+ * @brief The writer for an single websocket message, the user should call shutdown() end and flush() send the message
+ *  If the user drop it before shutdown(), the websocket will be broken
  * 
  * @tparam T 
  */
@@ -210,12 +293,35 @@ public:
     // Writable concept
     auto write(Buffer buffer) -> IoTask<size_t>;
     auto shutdown() -> IoTask<void>;
-    auto flush() -> IoTask<void>;
-private:
-    WsMessageWriter(WebSocket<T> *ws, WsMessageType type, bool isClient) : mWs(ws), mType(type), mIsClient(isClient) {}
 
-    WebSocket<T> *mWs = nullptr;
-    WsMessageType mType = WsMessageType::TextMessage;
+    // Flush, as same as WebSocket<T>::flush(), put it for satisfy the concept
+    auto flush() -> IoTask<void>;
+
+    // Operators...
+    auto operator =(const WsMessageWriter &) -> WsMessageWriter & = delete;
+    auto operator =(WsMessageWriter &&other) -> WsMessageWriter & = default;
+
+    explicit operator bool() const noexcept { return bool(mWs); }
+private:
+    explicit WsMessageWriter(WebSocket<T> *ws, WsMessageType type, bool isClient) : 
+        mWs(ws), mType(type), mIsClient(isClient)
+    { 
+        ws->mHasWriter = true;
+    }
+
+    struct Deleter {
+        bool fin = false;
+        auto operator()(WebSocket<T> *ws) const -> void {
+            if (!fin) {
+                ws->mState = WsState::Closed; // Illegal state, mark as closed
+            }
+            ws->mHasWriter = false;
+        }
+    };
+    using WebSocketRef = std::unique_ptr<WebSocket<T>, Deleter>;
+
+    WebSocketRef  mWs = nullptr;
+    uint8_t       mType = WsMessageType::TextMessage; // Use uint8_t, because it may replace to Continuation and i don't want to expose Continuation in WsMessageType
     bool          mIsClient = false;
 friend class WebSocket<T>;
 };
@@ -272,8 +378,9 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
 
     // Done here
     mWriteMutex = std::make_unique<ilias::Mutex>();
+    mIsClient = true;
     mStream = conn.detach();
-    mState = State::ClientOpen;
+    mState = WsState::Open;
 
 #if !defined(NDEBUG)
     ::fprintf(stderr, "[minihttp] ws open '%s' done\n", std::string(path).c_str());
@@ -282,14 +389,113 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
     co_return {};
 }
 
+// Shutdown
+template <Stream T>
+auto WebSocket<T>::shutdown(uint16_t code, std::string_view reason) -> IoTask<void> {
+    if (mState == WsState::Uninitialized) {
+        co_return Err(WsError::BadState);
+    }
+    if (mState == WsState::Closed) {
+        co_return Err(WsError::Closed);
+    }
+    code = ilias::hostToNetwork(code);
+
+    // Send the close frame
+    auto frame = ws::Frame {
+        .fin = 1,
+        .opcode = ws::Frame::Close
+    };
+    auto content = std::vector<std::byte> {};
+    auto codeBytes = std::bit_cast<std::array<std::byte, 2> >(code);
+    auto reasonBytes = ilias::makeBuffer(reason);
+
+    content.reserve(2 + reason.size());
+    content.insert(content.end(), codeBytes.begin(), codeBytes.end());
+    content.insert(content.end(), reasonBytes.begin(), reasonBytes.end());
+    auto guard = co_await mWriteMutex->lock();
+    MINIHTTP_TRY(co_await writeFrame(frame, content));
+    MINIHTTP_TRY(co_await flush());
+    mState = WsState::Closed;
+    co_return {};
+}
+
+// Single message
+template <Stream T>
+auto WebSocket<T>::writeContent(Buffer buffer, WsMessageType type) -> IoTask<void> {
+    if (mState != WsState::Open || mHasWriter) {
+        co_return Err(WsError::BadState);
+    }
+    auto frame = ws::Frame {
+        .fin = 1,
+        .opcode = static_cast<uint8_t>(type)
+    };
+    auto guard = co_await mWriteMutex->lock();
+    co_return co_await writeFrame(frame, buffer);
+}
+
+template <Stream T>
+auto WebSocket<T>::writeText(std::string_view text) -> IoTask<void> {
+    return writeContent(ilias::makeBuffer(text), WsMessageType::Text);
+}
+
+template <Stream T>
+auto WebSocket<T>::readContent(std::vector<std::byte> &buffer, WsMessageType &type) -> IoTask<size_t> {
+    if (mState == WsState::Closed) {
+        co_return Err(WsError::Closed);
+    }
+    if (mState != WsState::Open || mHasReader) {
+        co_return Err(WsError::BadState);
+    }
+    buffer.clear();
+    auto frame = ws::Frame {};
+    auto maskKey = ws::MaskKey {};
+    auto payloadLen = size_t {};
+    auto readed = size_t {};
+    auto first = true;
+    while (true) {
+        MINIHTTP_TRY(co_await readFrame(frame, maskKey, payloadLen));
+        if (first) { // The first frame must be a text or binary message, can't be continuation
+            if (frame.opcode != ws::Frame::Text && frame.opcode != ws::Frame::Binary) {
+                co_return Err(WsError::BadFrame);
+            }
+            type = static_cast<WsMessageType>(frame.opcode);
+            first = false;
+        }
+        else if (frame.opcode != ws::Frame::Continuation) { // The second frame must be a continuation
+            co_return Err(WsError::BadFrame);
+        }
+
+        // Read the payload
+        if (payloadLen > 0) {
+            buffer.resize(buffer.size() + payloadLen);
+            auto span = std::span {buffer}.subspan(readed, payloadLen);
+            MINIHTTP_TRY(co_await mStream.readAll(span));
+            readed += payloadLen;
+
+            // Apply the mask
+            if (frame.mask) {
+                ws::applyMask(span, maskKey);
+            }
+        }
+
+        // Last frame?
+        if (frame.fin) {
+            break;
+        }
+    }
+    co_return readed;
+}
+
+// Flush
+template <Stream T>
+auto WebSocket<T>::flush() -> IoTask<void> {
+    auto guard = co_await mWriteMutex->lock();
+    co_return co_await mStream.flush();
+}
+
 // Read
 template <Stream T>
 auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &payloadLen) -> IoTask<void> {
-    auto unmask = [&](MutableBuffer buffer) {
-        for (auto &[idx, b] : buffer | std::views::enumerate) {
-            b ^= maskKey[idx % 4];
-        }
-    };
     while (true) {
         auto rawFrame = std::array<std::byte, 2> {};
         MINIHTTP_TRY(co_await mStream.readAll(rawFrame));
@@ -329,10 +535,10 @@ auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &pay
         }
 
         // Check frame
-        if (mState == State::ClientOpen && (frame.mask || frame.rsv1 || frame.rsv2 || frame.rsv3)) { // Server must not mask the frame
+        if (mIsClient && (frame.mask || frame.rsv1 || frame.rsv2 || frame.rsv3)) { // Server must not mask the frame
             co_return Err(WsError::BadFrame);
         }
-        else if (mState == State::ServerOpen && !frame.mask) { // Client must mask the frame
+        else if (!mIsClient && !frame.mask) { // Client must mask the frame
             co_return Err(WsError::BadFrame);
         }
         if (frame.opcode >= 8 && (frame.fin == 0 || frame.payloadLen > 125)) { // Control frames must be final and size <= 125
@@ -365,11 +571,11 @@ auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &pay
                 MINIHTTP_TRY(co_await mStream.readAll(buf));
                 
                 // Receive a ping frame, send a pong frame back;
-                ws::Frame pongFrame {
+                auto pongFrame = ws::Frame {
                     .fin    = 1,
                     .opcode = ws::Frame::Pong,
                 };
-                unmask(buf);
+                ws::applyMask(buf, maskKey);
 
                 auto guard = co_await mWriteMutex->lock();
                 MINIHTTP_TRY(co_await writeFrame(pongFrame, buf));
@@ -383,7 +589,7 @@ auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &pay
                 auto buf = std::span { data.get(), payloadLen };
                 MINIHTTP_TRY(co_await mStream.readAll(buf));
                 // TODO: How to verify the pong frame?
-                unmask(buf);
+                ws::applyMask(buf, maskKey);
                 continue;
             }
             case ws::Frame::Close: {
@@ -392,35 +598,32 @@ auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &pay
                 ::fprintf(stderr, "[minihttp] ws read close frame\n");
 #endif // NDEBUG
                 mCloseEvent.emplace();
-                if (payloadLen < 2) {
+                if (payloadLen >= 2) {
+                    auto data = std::make_unique<std::byte[]>(payloadLen);
+                    auto buf = std::span { data.get(), payloadLen };
+                    auto code = std::array<uint8_t, 2> {};
+
+                    // Read the left payload
+                    MINIHTTP_TRY(co_await mStream.readAll(buf));
+                    ws::applyMask(buf, maskKey);
+
+                    // Parse code
+                    ::memcpy(code.data(), buf.data(), sizeof(code));
+                    mCloseEvent->code = ilias::networkToHost(std::bit_cast<uint16_t>(code));
+
+                    // Check has message ?
+                    if (payloadLen > 2) { // Read the close message
+                        auto msg = buf.subspan(2);
+                        mCloseEvent->message = std::string { reinterpret_cast<char *>(msg.data()), msg.size() };
+                    }
+                }
+                else {
                     // Assume the close code is 1005
-                    payloadLen = 2;
-                    co_return Err(WsError::WebSocketClosed);
+                    mCloseEvent->code = WsCloseCode::NoStatus;
                 }
-                auto data = std::make_unique<std::byte[]>(payloadLen);
-                auto buf = std::span { data.get(), payloadLen };
-                auto code = std::array<uint8_t, 2> {};
 
-                // Read the left payload
-                MINIHTTP_TRY(co_await mStream.readAll(buf));
-                unmask(buf);
-
-                // Parse code
-                ::memcpy(code.data(), buf.data(), sizeof(code));
-                mCloseEvent->code = ilias::networkToHost(std::bit_cast<uint16_t>(code));
-
-                // Check has message ?
-                if (payloadLen > 2) { // Read the close message
-                    auto msg = buf.subspan(2);
-                    mCloseEvent->message = std::string { reinterpret_cast<char *>(msg.data()), msg.size() };
-                }
+                mState = WsState::Closing;
                 mCloseEvent->wasClean = true; // Successfully received the close frame
-                
-                // TODO: We need reply if we didn't send the close frame
-                if (mState != State::Closed) {
-                    
-                }
-                mState = State::Closed;
                 co_return Err(WsError::Closed);
             }
             default: co_return Err(WsError::BadFrame); // Invalid opcode
@@ -451,8 +654,8 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
         frame.payloadLen = uint8_t(buffer.size());
     }
 
-    frame.mask = mState == State::ClientOpen; // Client must mask the frame
-    // // Build the header
+    frame.mask = mIsClient; // Client must mask the frame
+
     uint8_t byte1 = 0;
     uint8_t byte2 = 0;
     byte1 |= frame.fin << 7;
@@ -483,9 +686,7 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
         ::memcpy(frameBuffer.data() + frameSize, buffer.data(), buffer.size());
         if (frame.mask) { // Apply the mask
             auto span = frameBuffer.subspan(frameSize, buffer.size());
-            for (auto &[idx, byte] : span | std::views::enumerate) {
-                byte ^= mask[idx % 4];
-            }
+            ws::applyMask(span, mask);
         }
         frameSize += buffer.size();
     }
@@ -494,22 +695,73 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
     mStream.commit(frameSize);
 
 #if !defined(NDEBUG)
-    ::fprintf(stderr, "[minihttp] write frame: fin=%d, opcode=%d, payloadLen=%zu\n", int(frame.fin), int(frame.opcode), buffer.size());
+    ::fprintf(stderr, "[minihttp] ws write frame: fin=%d, opcode=%d, payloadLen=%zu\n", int(frame.fin), int(frame.opcode), buffer.size());
 #endif // NDEBUG
     co_return {};
 }
 
-
-
+// Writer
 template <Stream T>
 auto WebSocket<T>::writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T> > {
-    switch (mState) {
-        case State::Closed: co_return Err(WsError::Closed);
-        case State::ClientOpen: {
-
-        }
-        default: co_return Err(WsError::BadState);
+    if (mState == WsState::Closed) {
+        co_return Err(WsError::Closed);
     }
+    if (mState != WsState::Open || mHasWriter) {
+        co_return Err(WsError::BadState);
+    }
+    co_return WsMessageWriter<T> { this, type, mIsClient };
 }
+
+template <Stream T>
+auto WsMessageWriter<T>::write(Buffer buffer) -> IoTask<size_t> {
+    if (mWs.get_deleter().fin) {
+        co_return 0;
+    }
+    if (buffer.empty()) {
+        co_return 0;
+    }
+    auto guard = co_await mWs->mWriteMutex->lock();
+    auto type = std::exchange(mType, ws::Frame::Continuation); // Switch to continuation if we already write a frame
+    auto frame = ws::Frame {
+        .fin = 0,
+        .opcode = type,
+    };
+    MINIHTTP_TRY(co_await mWs->writeFrame(frame, buffer));
+    co_return buffer.size();
+}
+
+template <Stream T>
+auto WsMessageWriter<T>::shutdown() -> IoTask<void> {
+    auto fin = std::exchange(mWs.get_deleter().fin, true);
+    if (fin) { // Already shutdown
+        co_return {};
+    }
+    auto guard = co_await mWs->mWriteMutex->lock();
+    auto type = std::exchange(mType, ws::Frame::Continuation); // as same as write
+    auto frame = ws::Frame {
+        .fin = 1,
+        .opcode = type,
+    };
+    co_return co_await mWs->writeFrame(frame, Buffer {});
+}
+
+template <Stream T>
+auto WsMessageWriter<T>::flush() -> IoTask<void> {
+    return mWs->flush();
+}
+
+// TODO: Reader
+// template <Stream T>
+// auto WebSocket<T>::readMessage() -> IoTask<WsMessageReader<T> > {
+//     if (mState == WsState::Closed) {
+//         co_return Err(WsError::Closed);
+//     }
+//     if (mState != WsState::Open || mHasReader) {
+//         co_return Err(WsError::BadState);
+//     }
+//     while (true) {
+
+//     }
+// }
 
 } // namespace minihttp

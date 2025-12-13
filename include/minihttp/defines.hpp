@@ -14,7 +14,7 @@
 #define MINIHTTP_THROW(...) \
     throw __VA_ARGS__
 #define MINIHTTP_TRY(...) \
-    if (auto res = __VA_ARGS__; !res) co_return Err(res.error()) 
+    if (auto res = __VA_ARGS__; !res) co_return ::minihttp::Err(res.error()) 
 
 namespace minihttp {
     using ilias::IoGenerator;
