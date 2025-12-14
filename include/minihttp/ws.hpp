@@ -10,7 +10,6 @@
 #include <cstring>
 #include <memory>
 #include <random>
-#include <ranges>
 #include <vector>
 
 namespace minihttp {
@@ -92,8 +91,10 @@ inline auto applyMask(MutableBuffer buffer, const MaskKey &maskKey, size_t offse
         return;
     }
 
-    for (auto [idx, b] : buffer | std::views::enumerate) {
+    auto idx = size_t {0};
+    for (auto &b : buffer) {
         b ^= maskKey[(offset + idx) % 4];
+        idx += 1;
     }
 }
 
@@ -128,6 +129,7 @@ public:
     WebSocket(WebSocket &&) = default;
     WebSocket() = default;
 
+    // TODO Accept
     /**
      * @brief Server side accept the stream
      * 
@@ -216,7 +218,7 @@ public:
     explicit operator bool() const noexcept { return bool(mStream); }
 private:
     auto writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void>;
-    auto readFrame(ws::Frame &frame, ws::MaskKey &key, size_t &payloadLen) -> IoTask<void>;
+    auto readFrameHeader(ws::Frame &frame, ws::MaskKey &key, size_t &payloadLen) -> IoTask<void>;
 
     ilias::BufStream<T>           mStream;
     std::unique_ptr<std::mt19937> mRandom; // For generating the Sec-WebSocket-Key & mask
@@ -245,14 +247,17 @@ public:
     // Readable concept
     auto read(MutableBuffer buffer) -> IoTask<size_t>;
 
+    // Get the message type
+    auto type() const -> WsMessageType { return mType; }
+
     // Operators...
     auto operator =(const WsMessageReader &) -> WsMessageReader & = delete;
     auto operator =(WsMessageReader &&other) -> WsMessageReader & = default;
 
     explicit operator bool() const noexcept { return bool(mWs); }
 private:
-    explicit WsMessageReader(WebSocket<T> *ws, WsMessageType type, ws::MaskKey key, size_t len, bool isClient) : 
-        mWs(ws), mType(type), mKey(key), mPayloadLen(len), mIsClient(isClient)
+    explicit WsMessageReader(WebSocket<T> *ws, ws::Frame frame, ws::MaskKey key, size_t len) : 
+        mWs(ws), mType(WsMessageType(frame.opcode)), mMaskKey(key), mPayloadLen(len), mFin(frame.fin)
     {
         mWs->mHasReader = true;
     }
@@ -270,10 +275,10 @@ private:
 
     WebSocketRef  mWs = nullptr;
     WsMessageType mType = WsMessageType::TextMessage;
-    ws::MaskKey   mKey = {};
-    size_t        mReaded = 0;
-    size_t        mPayloadLen = 0;
-    bool          mIsClient = false;
+    ws::MaskKey   mMaskKey = {};   // The key to apply mask
+    size_t        mOffset = 0;     // The offset of the payload, already read
+    size_t        mPayloadLen = 0; // The length of the payload
+    bool          mFin = false;    // Did we read the fin frame's header ?
 friend class WebSocket<T>;
 };
 
@@ -303,8 +308,8 @@ public:
 
     explicit operator bool() const noexcept { return bool(mWs); }
 private:
-    explicit WsMessageWriter(WebSocket<T> *ws, WsMessageType type, bool isClient) : 
-        mWs(ws), mType(type), mIsClient(isClient)
+    explicit WsMessageWriter(WebSocket<T> *ws, WsMessageType type) : 
+        mWs(ws), mType(type)
     { 
         ws->mHasWriter = true;
     }
@@ -322,7 +327,6 @@ private:
 
     WebSocketRef  mWs = nullptr;
     uint8_t       mType = WsMessageType::TextMessage; // Use uint8_t, because it may replace to Continuation and i don't want to expose Continuation in WsMessageType
-    bool          mIsClient = false;
 friend class WebSocket<T>;
 };
 
@@ -453,7 +457,7 @@ auto WebSocket<T>::readContent(std::vector<std::byte> &buffer, WsMessageType &ty
     auto readed = size_t {};
     auto first = true;
     while (true) {
-        MINIHTTP_TRY(co_await readFrame(frame, maskKey, payloadLen));
+        MINIHTTP_TRY(co_await readFrameHeader(frame, maskKey, payloadLen));
         if (first) { // The first frame must be a text or binary message, can't be continuation
             if (frame.opcode != ws::Frame::Text && frame.opcode != ws::Frame::Binary) {
                 co_return Err(WsError::BadFrame);
@@ -495,7 +499,7 @@ auto WebSocket<T>::flush() -> IoTask<void> {
 
 // Read
 template <Stream T>
-auto WebSocket<T>::readFrame(ws::Frame &frame, ws::MaskKey &maskKey, size_t &payloadLen) -> IoTask<void> {
+auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_t &payloadLen) -> IoTask<void> {
     while (true) {
         auto rawFrame = std::array<std::byte, 2> {};
         MINIHTTP_TRY(co_await mStream.readAll(rawFrame));
@@ -709,7 +713,7 @@ auto WebSocket<T>::writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T>
     if (mState != WsState::Open || mHasWriter) {
         co_return Err(WsError::BadState);
     }
-    co_return WsMessageWriter<T> { this, type, mIsClient };
+    co_return WsMessageWriter<T> { this, type };
 }
 
 template <Stream T>
@@ -751,17 +755,53 @@ auto WsMessageWriter<T>::flush() -> IoTask<void> {
 }
 
 // TODO: Reader
-// template <Stream T>
-// auto WebSocket<T>::readMessage() -> IoTask<WsMessageReader<T> > {
-//     if (mState == WsState::Closed) {
-//         co_return Err(WsError::Closed);
-//     }
-//     if (mState != WsState::Open || mHasReader) {
-//         co_return Err(WsError::BadState);
-//     }
-//     while (true) {
+template <Stream T>
+auto WebSocket<T>::readMessage() -> IoTask<WsMessageReader<T> > {
+    if (mState == WsState::Closed) {
+        co_return Err(WsError::Closed);
+    }
+    if (mState != WsState::Open || mHasReader) {
+        co_return Err(WsError::BadState);
+    }
+    auto frame = ws::Frame {};
+    auto maskKey = ws::MaskKey {};
+    auto payloadLen = size_t {};
+    MINIHTTP_TRY(co_await readFrameHeader(frame, maskKey, payloadLen));
+    if (frame.opcode != ws::Frame::Text && frame.opcode != ws::Frame::Binary) {
+        co_return Err(WsError::BadFrame);
+    }
+    co_return WsMessageReader<T> { this, frame, maskKey, payloadLen };
+}
 
-//     }
-// }
+template <Stream T>
+auto WsMessageReader<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
+    auto readed = size_t {};
+    while (!buffer.empty()) {
+        if (mOffset == mPayloadLen) { // Need for next header
+            if (mFin) { // Last frame, no more data
+                mWs.get_deleter().eof = true;
+                break;
+            }
+            auto frame = ws::Frame {};
+            MINIHTTP_TRY(co_await mWs->readFrameHeader(frame, mMaskKey, mPayloadLen));
+            if (frame.opcode != ws::Frame::Continuation) {
+                co_return Err(WsError::BadFrame);
+            }
+            mFin = frame.fin;
+            mOffset = 0;
+            continue;
+        }
+        auto left = std::min(mPayloadLen - mOffset, buffer.size());
+        auto span = buffer.subspan(0, left);
+        MINIHTTP_TRY(co_await mWs->mStream.readAll(span));
+        ws::applyMask(span, mMaskKey, mOffset);
+
+        // Advance the cursor
+        mOffset += left;
+        readed += left;
+        buffer = buffer.subspan(left);
+    }
+    co_return readed;
+}
 
 } // namespace minihttp

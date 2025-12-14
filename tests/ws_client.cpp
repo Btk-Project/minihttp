@@ -37,6 +37,8 @@ auto consoleInput(auto &ws) -> ilias::IoTask<void> {
 }
 
 auto wsReader(auto &ws) -> ilias::IoTask<void> {
+
+#if 0
     auto buffer = std::vector<std::byte> {};
     auto type = minihttp::WsMessageType {};
     while (true) {
@@ -44,6 +46,18 @@ auto wsReader(auto &ws) -> ilias::IoTask<void> {
         auto text = std::string_view { reinterpret_cast<char*>(buffer.data()), buffer.size() };
         std::cout << "Received: " << text << std::endl;
     }
+#else
+    auto content = std::string {};
+    while (true) {
+        auto reader = co_await ws.readMessage();
+        if (!reader) {
+            co_return ilias::Err(reader.error());
+        }
+        content.clear();
+        MINIHTTP_TRY(co_await reader->readToEnd(content));
+        std::cout << "Received: " << content << std::endl;
+    }
+#endif
 }
 
 auto wsTest() -> ilias::IoTask<void> {
@@ -67,10 +81,10 @@ auto wsTest() -> ilias::IoTask<void> {
         ilias::signal::ctrlC()
     );
     if (console && !console->has_value()) {
-        std::cerr << "Error: happened while reading console input: " << console->error() << std::endl;
+        std::cerr << "Error: happened while reading console input: " << console->error().message() << std::endl;
     }
     if (reader && !reader->has_value()) {
-        std::cerr << "Error: happened while reading websocket: " << reader->error() << std::endl;
+        std::cerr << "Error: happened while reading websocket: " << reader->error().message() << std::endl;
     }
     if (quit) {
         std::cerr << "Quit" << std::endl;
@@ -84,7 +98,7 @@ auto wsTest() -> ilias::IoTask<void> {
 
 void ilias_main() {
     if (auto res = co_await wsTest(); !res) {
-        std::cerr << "Error: " << res.error() << std::endl;
+        std::cerr << "Error: " << res.error().message() << std::endl;
     }
     co_return;
 }
