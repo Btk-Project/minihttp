@@ -1,17 +1,13 @@
-#include <ilias/fs/console.hpp>
 #include <ilias/platform.hpp>
 #include <ilias/signal.hpp>
 #include <ilias/task.hpp>
+#include <ilias/io.hpp>
 #include <minihttp/url_stream.hpp>
 #include <minihttp/ws.hpp>
 #include <iostream>
 
 auto consoleInput(auto &ws) -> ilias::IoTask<void> {
-    auto in = co_await ilias::Console::fromStdin();
-    if (!in) {
-        co_return ilias::Err(in.error());
-    }
-    auto reader = ilias::BufReader { std::move(*in) };
+    auto reader = ilias::BufReader { ilias::Stdin {} };
     while (true) {
         auto line = co_await reader.getline("\n");
         if (!line) {
@@ -98,7 +94,7 @@ auto wsTest() -> ilias::IoTask<void> {
 
 void ilias_main() {
     if (auto res = co_await wsTest(); !res) {
-        std::cerr << "Error: " << res.error().message() << std::endl;
+        std::cerr << "Error: " << res.error().message() << " At: " << res.error().category().name() << std::endl;
     }
     co_return;
 }

@@ -238,7 +238,7 @@ friend class WsMessageWriter<T>;
  * @tparam T 
  */
 template <Stream T>
-class WsMessageReader final : public ilias::ReadableMethod<WsMessageReader<T> > { // Adding extra read method from ilias
+class WsMessageReader final : public ilias::ReadableExt<WsMessageReader<T> > { // Adding extra read method from ilias
 public:
     WsMessageReader(const WebSocket<T> &ws) = delete;
     WsMessageReader(WsMessageReader<T> &&) = default;
@@ -289,7 +289,7 @@ friend class WebSocket<T>;
  * @tparam T 
  */
 template <Stream T>
-class WsMessageWriter final : public ilias::WritableMethod<WsMessageWriter<T> > { // Adding extra write method from ilias
+class WsMessageWriter final : public ilias::WritableExt<WsMessageWriter<T> > { // Adding extra write method from ilias
 public:
     WsMessageWriter(const WebSocket<T> &ws) = delete;
     WsMessageWriter(WsMessageWriter<T> &&) = default;

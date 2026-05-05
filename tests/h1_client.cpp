@@ -1,6 +1,6 @@
-#include <ilias/fs/console.hpp>
 #include <ilias/platform.hpp>
 #include <ilias/net.hpp>
+#include <ilias/io.hpp>
 #include <minihttp/url_stream.hpp>
 #include <minihttp/h1.hpp>
 #include <iostream>

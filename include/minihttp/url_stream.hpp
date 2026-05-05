@@ -83,7 +83,7 @@ public:
         // We need to do the tls handshake
         ilias::TlsStream stream {*mTlsCtxt, std::move(tcp)};
         stream.setHostname(mUrl.host());
-        if (auto res = co_await stream.handshake(); !res) {
+        if (auto res = co_await stream.handshake(ilias::TlsRole::Client); !res) {
             co_return Err(res.error());
         }
         mStorage = std::move(stream);
