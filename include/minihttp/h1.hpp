@@ -5,15 +5,50 @@
 #include <minihttp/method.hpp>
 #include <minihttp/status.hpp>
 #include <minihttp/error.hpp>
-#include <ilias/io/traits.hpp>
-#include <ilias/io/stream.hpp>
 #include <ilias/sync/event.hpp>
+#include <ilias/io.hpp>
 #include <charconv>
 #include <optional>
 #include <cassert>
+#include <cctype>
 #include <array>
 
 namespace minihttp {
+namespace detail {
+
+auto trim(std::string_view view) -> std::string_view {
+    auto begin = view.find_first_not_of(" \t");
+    auto end = view.find_last_not_of(" \t");
+    if (begin == std::string_view::npos || end == std::string_view::npos) {
+        return {};
+    }
+    return view.substr(begin, end - begin + 1);
+};
+
+auto casecmp(std::string_view lhs, std::string_view rhs) -> bool {
+    return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), [](char l, char r) {
+        return std::tolower(static_cast<unsigned char>(l)) < std::tolower(static_cast<unsigned char>(r));
+    });
+};
+
+// Check header value contains token
+// Content-Encoding: gzip, deflate (call containsToken(value, "gzip") to find it)
+auto containsToken(std::string_view value, std::string_view token) -> bool {
+    while (!value.empty()) {
+        auto pos = value.find(',');
+        auto part = trim(value.substr(0, pos));
+        if (casecmp(part, token)) {
+            return true;
+        }
+        if (pos == std::string_view::npos) {
+            break;
+        }
+        value.remove_prefix(pos + 1);
+    }
+    return false;
+};
+
+} // namespace detail
 
 using ilias::Stream;
 
@@ -105,7 +140,7 @@ friend class Http1Stream;
  * @tparam T 
  */
 template <Stream T>
-class Http1Stream final : public ilias::StreamMethod<Http1Stream<T> > {
+class Http1Stream final : public ilias::StreamExt<Http1Stream<T> > {
 public:
     Http1Stream() = default;
     Http1Stream(const Http1Stream &) = delete;
@@ -140,12 +175,14 @@ private:
     auto stream() -> ilias::BufStream<T> & { return mCon->mStream; }
     auto readHeaders(Headers &header) -> IoTask<void>;
     auto writeHeaders(std::string line, const Headers &header) -> IoTask<void>;
+    auto readChunkTrailers() -> IoTask<void>;
 
     Http1Connection<T> *mCon = nullptr;
 
     // State
     std::optional<Method> mMethod;
     bool mKeepAlive = false;
+    bool mCloseRequested = false;
     bool mServer = false; // Did this stream is used for server (recv mode)
 
     // Read fields
@@ -192,6 +229,7 @@ Http1Stream<T>::Http1Stream(Http1Stream<T> &&other) :
     mCon(other.mCon),
     mMethod(other.mMethod),
     mKeepAlive(other.mKeepAlive),
+    mCloseRequested(other.mCloseRequested),
     mServer(other.mServer),
     mRead(other.mRead),
     mWrite(other.mWrite)
@@ -208,6 +246,7 @@ auto Http1Stream<T>::operator =(Http1Stream<T> &&other) -> Http1Stream<T> & {
     mCon = other.mCon;
     mMethod = other.mMethod;
     mKeepAlive = other.mKeepAlive;
+    mCloseRequested = other.mCloseRequested;
     mServer = other.mServer;
     mRead = other.mRead;
     mWrite = other.mWrite;
@@ -224,7 +263,7 @@ auto Http1Stream<T>::close() -> void {
     if (!mRead.eof || !mWrite.end) { // Not finished, so close the connection
         mCon->mIsOpen = false;
     }
-    if (!mKeepAlive) { // Not keep-alive
+    if (!mKeepAlive || mCloseRequested) { // Not keep-alive
         mCon->mIsOpen = false;
     }
     mCon->mIdleEvent.set(); // Idle now
@@ -240,13 +279,12 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
     if (mRead.contentLength) { // Content-Length header
         auto len = *mRead.contentLength;
         auto min = std::min(len, buffer.size());
-        if (min == 0) {
-            mRead.eof = true;
-            co_return 0;
-        }
         auto res = co_await stream().read(buffer.subspan(0, min));
         if (res) {
             *mRead.contentLength -= res.value();
+            if (*mRead.contentLength == 0) {
+                mRead.eof = true;
+            }
         }
         co_return res;
     }
@@ -259,7 +297,14 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
                     co_return Err(line.error());
                 }
                 size_t size = 0;
-                if (std::from_chars(line->data(), line->data() + line->size(), size, 16).ec != std::errc()) {
+                std::string_view chunk{*line};
+                // RFC 9112 7.1.1: chunk-size can be followed by chunk extensions.
+                // We do not expose extensions, so ignore them before parsing the size.
+                if (auto pos = chunk.find(';'); pos != std::string_view::npos) {
+                    chunk = chunk.substr(0, pos);
+                }
+                auto [ptr, ec] = std::from_chars(chunk.data(), chunk.data() + chunk.size(), size, 16);
+                if (ec != std::errc() || ptr != chunk.data() + chunk.size()) {
                     co_return Err(HttpError::BadChunkFormat);
                 }
                 mRead.chunkedSize = size;
@@ -288,6 +333,11 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
                 if (mRead.chunkedSize != 0) {
                     mRead.chunkedSize = std::nullopt;
                     continue; // Goto next chunk
+                }
+                // RFC 9112 7.1.2/7.1.3: the final zero-size chunk is followed by
+                // an optional trailer section terminated by an empty line.
+                if (auto res = co_await readChunkTrailers(); !res) {
+                    co_return Err(res.error());
                 }
                 mRead.eof = true;
                 break;
@@ -352,7 +402,7 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
         co_return Err(res.error());
     }
     // Check if this request has body?
-    if (mMethod == Method::Head || mMethod == Method::Get) {
+    if (!mRead.contentLength && !mRead.chunked) {
         mRead.eof = true;
     }
     co_return {};
@@ -372,7 +422,7 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
     }
     // Split by space
     {
-        std::string_view view(*line);
+        std::string_view view{*line};
         std::string_view v, s, r; // Version, status, reason
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
@@ -383,19 +433,22 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
 
         pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::BadLine);
+            s = view; // Status without reason phrase
+            view = {};
         }
-        s = view.substr(0, pos); // Status
-        view.remove_prefix(pos + 1);
-
-        r = view; // Reason
+        else {
+            s = view.substr(0, pos); // Status
+            view.remove_prefix(pos + 1);
+            r = view; // Reason
+        }
         if (v != "HTTP/1.1") {
             co_return Err(HttpError::BadLine);
         }
 
         // Parse the status
         int statusCode = 0;
-        if (std::from_chars(s.data(), s.data() + s.size(), statusCode).ec != std::errc{}) {
+        auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), statusCode);
+        if (ec != std::errc{} || ptr != s.data() + s.size()) {
             co_return Err(HttpError::BadLine);
         }
         status = static_cast<Status>(statusCode);
@@ -408,7 +461,7 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
     if (mMethod == Method::Head) {
         mRead.eof = true;
     }
-    if (status == Status::NoContent || status == Status::NotModified || toKind(status) == StatusKind::Informational) { // 1xx or 204 or 304
+    if (static_cast<int>(status) / 100 == 1 || status == Status::NoContent || status == Status::NotModified) { // 1xx or 204 or 304
         mRead.eof = true;
     }
     co_return {};
@@ -431,6 +484,9 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
     if (mWrite.contentLength) { // The user specified the Content-Length, use it
         assert(mWrite.headerEnd && !mWrite.chunked);
         auto left = std::min(buffer.size(), *mWrite.contentLength);
+        if (left == 0) {
+            co_return Err(HttpError::BadState);
+        }
         auto res = co_await stream().writeAll(buffer.subspan(0, left));
         if (!res) {
             co_return Err(res.error());
@@ -479,6 +535,9 @@ auto Http1Stream<T>::writeEnd() -> IoTask<void> {
             co_return Err(res.error());
         }
     }
+    if (mWrite.contentLength && *mWrite.contentLength != 0) {
+        co_return Err(HttpError::BadState);
+    }
     mWrite.end = true;
     co_return {};
 }
@@ -524,14 +583,6 @@ auto Http1Stream<T>::shutdown() -> IoTask<void> {
 // Internal
 template <Stream T>
 auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
-    auto trim = [](std::string_view view) -> std::string_view {
-        auto begin = view.find_first_not_of(' ');
-        auto end = view.find_last_not_of(' ');
-        if (begin == std::string_view::npos || end == std::string_view::npos) {
-            return {};
-        }
-        return view.substr(begin, end - begin + 1);
-    };
     std::string line;
     while (true) {
         line.clear();
@@ -550,20 +601,24 @@ auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
         if (pos == std::string_view::npos) {
             co_return Err(HttpError::BadHeader);
         }
-        auto key = trim(view.substr(0, pos));
-        auto val = trim(view.substr(pos + 1));
+        auto key = detail::trim(view.substr(0, pos));
+        auto val = detail::trim(view.substr(pos + 1));
         header.append(key, val);
     }
     // Check for Content-Length, Connection, Transfer-Encoding
-    if (header.value(Headers::Connection) != "close") { // If `Connection` is not exisit, that is implicitly keep-alive
+    if (detail::containsToken(header.value(Headers::Connection), "close")) {
+        mCloseRequested = true;
+    }
+    else if (!mCloseRequested) { // If `Connection` is not exisit, that is implicitly keep-alive
         mKeepAlive = true;
     }
-    if (header.value(Headers::TransferEncoding) == "chunked") {
+    if (detail::containsToken(header.value(Headers::TransferEncoding), "chunked")) {
         mRead.chunked = true;
     }
     else if (auto str = header.value(Headers::ContentLength); !str.empty()) {
         size_t len = 0;
-        if (std::from_chars(str.data(), str.data() + str.size(), len).ec != std::errc{}) {
+        auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), len);
+        if (ec != std::errc{} || ptr != str.data() + str.size()) {
             co_return Err(HttpError::BadHeader);
         }
         if (len == 0) {
@@ -585,15 +640,22 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
     }
     if (header.value(Headers::Connection).empty()) {
         line += "Connection: keep-alive\r\n";
+        if (!mCloseRequested) {
+            mKeepAlive = true;
+        }
     }
-    if (header.value(Headers::TransferEncoding) == "chunked") {
+    else if (detail::containsToken(header.value(Headers::Connection), "close")) {
+        mCloseRequested = true;
+    }
+    if (detail::containsToken(header.value(Headers::TransferEncoding), "chunked")) {
         mWrite.chunked = true;
         mWrite.headerEnd = true;
         line += "\r\n";
     }
     else if (auto str = header.value(Headers::ContentLength); !str.empty()) { // User specified Content-Length
         size_t len = 0;
-        if (std::from_chars(str.data(), str.data() + str.size(), len).ec != std::errc{}) {
+        auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), len);
+        if (ec != std::errc{} || ptr != str.data() + str.size()) {
             co_return Err(HttpError::BadHeader);
         }
         mWrite.contentLength = len;
@@ -603,6 +665,29 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
     }
     if (auto res = co_await stream().writeAll(ilias::makeBuffer(line)); !res) {
         co_return Err(res.error());
+    }
+    co_return {};
+}
+
+template <Stream T>
+auto Http1Stream<T>::readChunkTrailers() -> IoTask<void> {
+    std::string line;
+    while (true) {
+        line.clear();
+        if (auto res = co_await stream().readline(line, "\r\n"); !res) {
+            co_return Err(res.error());
+        }
+        std::string_view view {line};
+        if (view.empty()) {
+            co_return Err(IoError::UnexpectedEOF);
+        }
+        if (view == "\r\n") {
+            break;
+        }
+        view.remove_suffix(2);
+        if (view.find(':') == std::string_view::npos) {
+            co_return Err(HttpError::BadHeader);
+        }
     }
     co_return {};
 }

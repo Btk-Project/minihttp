@@ -180,7 +180,7 @@ private:
 
         auto operator()(std::string_view lhs, std::string_view rhs) const noexcept -> bool {
             return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), [](char l, char r) {
-                return std::tolower(l) < std::tolower(r);
+                return std::tolower(static_cast<unsigned char>(l)) < std::tolower(static_cast<unsigned char>(r));
             });
         }
     };
