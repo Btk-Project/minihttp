@@ -274,7 +274,7 @@ private:
     using WebSocketRef = std::unique_ptr<WebSocket<T>, Deleter>;
 
     WebSocketRef  mWs = nullptr;
-    WsMessageType mType = WsMessageType::TextMessage;
+    WsMessageType mType = WsMessageType::Text;
     ws::MaskKey   mMaskKey = {};   // The key to apply mask
     size_t        mOffset = 0;     // The offset of the payload, already read
     size_t        mPayloadLen = 0; // The length of the payload

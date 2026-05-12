@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <minihttp/detail/str.hpp>
 #include <initializer_list>
 #include <algorithm> // std::lexical_compare
 #include <cctype> // std::tolower
@@ -179,9 +180,7 @@ private:
         using is_transparent = void;
 
         auto operator()(std::string_view lhs, std::string_view rhs) const noexcept -> bool {
-            return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), [](char l, char r) {
-                return std::tolower(static_cast<unsigned char>(l)) < std::tolower(static_cast<unsigned char>(r));
-            });
+            return detail::casecmp(lhs, rhs) == std::strong_ordering::less;
         }
     };
 
