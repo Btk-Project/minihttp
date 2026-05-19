@@ -20,13 +20,27 @@ public:
     UrlStream(UrlStream &&) = default;
     ~UrlStream() = default;
 
-    template <typename T> 
-        requires (std::convertible_to<T, Url>)
-    UrlStream(T &&value) : mUrl(std::forward<T>(value)) {}
+    /**
+     * @brief Construct a new Url Stream object
+     * 
+     * @param url The url to connect to
+     */
+    UrlStream(const Url &url) : mHost(url.host()), mPort(url.effectivePort().value_or(0)) {
+        if (url.scheme() == "https") {
+            mTls = true;
+        }
+        if (url.scheme() == "wss") {
+            mTls = true;
+        }
+    }
 
-    template <typename T> 
-        requires (std::convertible_to<T, Url>)
-    UrlStream(ilias::TlsContext &ctxt, T &&value) : mTlsCtxt(&ctxt), mUrl(std::forward<T>(value)) {}
+    /**
+     * @brief Construct a new Url Stream object
+     * 
+     * @param ctxt The Tls context to use
+     * @param url The url to connect to
+     */
+    UrlStream(ilias::TlsContext &ctxt, const Url &url) : UrlStream(url) { mTlsCtxt = &ctxt; }
 
     /**
      * @brief Do the connect to the url
@@ -37,27 +51,14 @@ public:
         if (!std::holds_alternative<std::monostate>(mStorage)) {
             co_return {}; // Already connected
         }
-        auto scheme = mUrl.scheme();
-        auto port = 0;
-        auto tls = false;
-        if (auto p = mUrl.port(); p) {
-            port = *p;
+        if (mTls && !mTlsCtxt) {
+            co_return Err(IoError::ProtocolNotSupported); // No tls context
         }
-        else if (scheme == "http" || scheme == "ws") {
-            port = 80;
-        }
-        else if (scheme == "https" || scheme == "wss") {
-            if (!mTlsCtxt) {
-                co_return Err(IoError::ProtocolNotSupported); // No tls context
-            }
-            port = 443;
-            tls = true;
-        }
-        else {
+        if (mHost.empty() || mPort == 0) {
             co_return Err(IoError::InvalidArgument);
         }
         // Then do the connect
-        auto addr = co_await ilias::AddressInfo::fromHostname(mUrl.host(), std::to_string(port));
+        auto addr = co_await ilias::AddressInfo::fromHostname(mHost, std::to_string(mPort));
         if (!addr) {
             co_return Err(addr.error());
         }
@@ -76,13 +77,13 @@ public:
         if (!tcp) {
             co_return Err(lastErr);
         }
-        if (!tls) { // Done
+        if (!mTls) { // Done
             mStorage = std::move(tcp);
             co_return {};
         }
         // We need to do the tls handshake
         ilias::TlsStream stream {*mTlsCtxt, std::move(tcp)};
-        stream.setHostname(mUrl.host());
+        stream.setHostname(mHost);
         if (auto res = co_await stream.handshake(ilias::TlsRole::Client); !res) {
             co_return Err(res.error());
         }
@@ -137,14 +138,14 @@ public:
     }
 
     auto flush() -> IoTask<void> {
-        const auto visitor = Overloads {
-            [&](std::monostate) -> IoTask<void> {
+        constexpr auto visitor = Overloads {
+            [](std::monostate) -> IoTask<void> {
                 co_return Err(IoError::SocketIsNotConnected);
             },
-            [&](ilias::TcpStream &stream) -> IoTask<void> {
+            [](ilias::TcpStream &stream) -> IoTask<void> {
                 return stream.flush();
             },
-            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
+            [](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
                 return stream.flush();
             }
         };
@@ -152,14 +153,14 @@ public:
     }
 
     auto shutdown() -> IoTask<void> {
-        const auto visitor = Overloads {
+        constexpr auto visitor = Overloads {
             [](std::monostate) -> IoTask<void> {
                 co_return Err(IoError::SocketIsNotConnected);
             },
-            [&](ilias::TcpStream &stream) -> IoTask<void> {
+            [](ilias::TcpStream &stream) -> IoTask<void> {
                 return stream.shutdown();
             },
-            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
+            [](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
                 return stream.shutdown();
             }
         };
@@ -168,14 +169,14 @@ public:
 
     // Layered
     auto nextLayer() -> ilias::TcpStream & {
-        const auto visitor = Overloads {
+        constexpr auto visitor = Overloads {
             [](std::monostate) -> ilias::TcpStream & {
                 throw std::runtime_error("Socket is not connected");
             },
-            [&](ilias::TcpStream &stream) -> ilias::TcpStream & {
+            [](ilias::TcpStream &stream) -> ilias::TcpStream & {
                 return stream;
             },
-            [&](ilias::TlsStream<ilias::TcpStream> &stream) -> ilias::TcpStream & {
+            [](ilias::TlsStream<ilias::TcpStream> &stream) -> ilias::TcpStream & {
                 return stream.nextLayer();
             },
         };
@@ -185,11 +186,6 @@ public:
     // Config
     auto setTlsContext(ilias::TlsContext &context) -> void {
         mTlsCtxt = &context;
-    }
-
-    // Query
-    auto url() const -> const Url & {
-        return mUrl;
     }
 
     // Assign
@@ -207,7 +203,9 @@ private:
     > mStorage;
 
     ilias::TlsContext *mTlsCtxt = nullptr;
-    Url mUrl;
+    std::string   mHost {};
+    std::uint16_t mPort {};
+    bool          mTls {}; // Require Tls ?
 };
 
 } // namespace minihttp

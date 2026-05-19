@@ -1,6 +1,7 @@
 #pragma once
 
 #include <minihttp/detail/str.hpp>
+#include <minihttp/defines.hpp>
 #include <charconv>
 #include <optional>
 #include <cassert>

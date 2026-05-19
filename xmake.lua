@@ -1,8 +1,9 @@
 add_rules("mode.debug", "mode.release")
 add_repositories("btk-repo https://github.com/Btk-Project/xmake-repo.git")
-add_requires("ilias")
+add_requires("ilias dev")
 add_requires("gtest")
 set_languages("c++latest")
+set_encodings("utf-8")
 
 add_rules("plugin.compile_commands.autoupdate", {lsp = "clangd", outputdir = ".vscode"})
 
@@ -50,14 +51,15 @@ target("test_ws_client")
     add_packages("ilias")
 target_end()
 
-target("test_session")
+target("test_client")
     set_default(false)
     set_kind("binary")
-    add_files("tests/session.cpp")
+    add_files("tests/client.cpp")
     add_packages("ilias")
 target_end()
 
 target("test_url")
+    add_tests("test_url")
     set_default(false)
     set_kind("binary")
     add_files("tests/url.cpp")

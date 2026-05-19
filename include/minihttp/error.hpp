@@ -44,6 +44,8 @@ public:
  * 
  */
 enum class HttpError : int {
+    Ok = 0,
+    BadUrl,  // The Url is Bad
     BadHeader,
     BadLine, // The First line of the request is Bad
     BadState, // The current state of the HttpStream is Bad
@@ -56,6 +58,7 @@ enum class HttpError : int {
  * 
  */
 enum class WsError : int {
+    Ok = 0,
     BadHandshake,
     BadFrame, // The frame is Bad
     BadState, // The current state of the WebSocket is bad
@@ -67,7 +70,9 @@ inline auto HttpErrorCategory::name() const noexcept -> const char* {
 }
 
 inline auto HttpErrorCategory::message(int code) const -> std::string {
-    switch (HttpError(code)) {
+    switch (HttpError {code}) {
+        case HttpError::Ok: return "Ok";
+        case HttpError::BadUrl: return "Bad Url";
         case HttpError::BadHeader: return "Bad Header";
         case HttpError::BadLine: return "Bad Line";
         case HttpError::BadState: return "Bad State";
@@ -82,7 +87,8 @@ inline auto WsErrorCategory::name() const noexcept -> const char* {
 }
 
 inline auto WsErrorCategory::message(int code) const -> std::string {
-    switch (WsError(code)) {
+    switch (WsError {code}) {
+        case WsError::Ok: return "Ok";
         case WsError::BadHandshake: return "Bad Handshake";
         case WsError::BadFrame: return "Bad Frame";
         case WsError::BadState: return "Bad State";

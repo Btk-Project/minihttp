@@ -11,6 +11,7 @@
 #pragma once
 
 #include <minihttp/detail/str.hpp>
+#include <minihttp/defines.hpp>
 #include <initializer_list>
 #include <algorithm> // std::lexical_compare
 #include <cctype> // std::tolower
