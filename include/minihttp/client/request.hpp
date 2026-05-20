@@ -4,6 +4,7 @@
 #include <minihttp/headers.hpp>
 #include <minihttp/method.hpp>
 #include <minihttp/url.hpp>
+#include <ilias/io.hpp>
 
 namespace minihttp::client {
 
@@ -23,7 +24,7 @@ public:
      * @param headers The extra headers of the request
      */
     explicit Request(Method method, Url url, Headers headers = {}) : mMethod(method), mUrl(std::move(url)), mHeaders(std::move(headers)) {}
-    Request(const Request &) = default;
+    Request(const Request &) = delete;
     Request(Request &&) = default;
 
     /**
@@ -38,6 +39,7 @@ public:
     auto url() const -> const Url & { return mUrl; }
     auto method() const -> Method { return mMethod; }
     auto stream() const -> bool { return mStream; }
+    auto body() const -> Buffer { return mBody; }
     auto headers() const -> const Headers & { return mHeaders; }
 
     // No-const Getter
@@ -60,6 +62,7 @@ private:
     Url     mUrl;
     Headers mHeaders;
     bool    mStream = false;
+    std::vector<std::byte> mBody; // The body of the request
 };
 
 } // namespace minihttp::client

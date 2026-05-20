@@ -1,4 +1,4 @@
-#include <minihttp/client/client.hpp>
+#include <minihttp/client.hpp>
 #include <ilias/platform.hpp>
 #include <print>
 
@@ -6,8 +6,8 @@ using namespace minihttp::client;
 
 void ilias_main() {
     Client client {};
-    auto req = Request::get("https://www.baidu.com")
-        .setStream(true);
+    auto req = Request::get("https://www.baidu.com");
+    req.setStream(true);
 
     auto rep = co_await client.send(std::move(req));
     
