@@ -1,10 +1,13 @@
 #pragma once
 
+#include <minihttp/defines.hpp>
 #include <minihttp/headers.hpp>
 #include <minihttp/method.hpp>
 #include <minihttp/url.hpp>
 
 namespace minihttp::client {
+
+class Client;
 
 /**
  * @brief The Http request send to the server
@@ -40,6 +43,9 @@ public:
     // No-const Getter
     auto url() -> Url & { return mUrl; }
     auto headers() -> Headers & { return mHeaders; }
+
+    // Setter
+    auto setStream(bool stream) -> Request & { mStream = stream; return *this; }
 
     /**
      * @brief Create an http GET request

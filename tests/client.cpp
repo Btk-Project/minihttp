@@ -6,7 +6,11 @@ using namespace minihttp::client;
 
 void ilias_main() {
     Client client {};
-    auto rep = co_await client.get("https://www.baidu.com");
+    auto req = Request::get("https://www.baidu.com")
+        .setStream(true);
+
+    auto rep = co_await client.send(std::move(req));
+    
     if (!rep) {
         std::println("Failed to get response {}", rep.error().message());
         co_return;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <minihttp/defines.hpp>
 #include <minihttp/headers.hpp>
 #include <minihttp/status.hpp>
 #include <minihttp/url.hpp>
