@@ -300,11 +300,6 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
                     mRead.chunkedSize = std::nullopt;
                     continue; // Goto next chunk
                 }
-                // RFC 9112 7.1.2/7.1.3: the final zero-size chunk is followed by
-                // an optional trailer section terminated by an empty line.
-                if (auto res = co_await readChunkTrailers(); !res) {
-                    co_return Err(res.error());
-                }
                 mRead.eof = true;
                 break;
             }
@@ -631,29 +626,6 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
     }
     if (auto res = co_await stream().writeAll(ilias::makeBuffer(line)); !res) {
         co_return Err(res.error());
-    }
-    co_return {};
-}
-
-template <Stream T>
-auto Http1Stream<T>::readChunkTrailers() -> IoTask<void> {
-    std::string line;
-    while (true) {
-        line.clear();
-        if (auto res = co_await stream().readline(line, "\r\n"); !res) {
-            co_return Err(res.error());
-        }
-        std::string_view view {line};
-        if (view.empty()) {
-            co_return Err(IoError::UnexpectedEOF);
-        }
-        if (view == "\r\n") {
-            break;
-        }
-        view.remove_suffix(2);
-        if (view.find(':') == std::string_view::npos) {
-            co_return Err(HttpError::BadHeader);
-        }
     }
     co_return {};
 }

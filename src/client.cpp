@@ -6,9 +6,11 @@
 #include <ilias/net.hpp>
 #include <deque>
 #include <map>
+#include "log.hpp"
 
 namespace minihttp::client {
-    
+namespace {
+
 using Target            = std::pair<std::string, uint16_t>; // Host: port
 using HttpStream        = Http1Stream<UrlStream>;
 using HttpConnection    = Http1Connection<UrlStream>;
@@ -35,30 +37,6 @@ struct Pool {
     auto releaseSlot() -> void;
 };
 
-/**
- * @brief The hold client state
- * 
- */
-class Client::Impl : public std::enable_shared_from_this<Impl> {
-public:
-    Impl() = default;
-
-    /**
-     * @brief Open an connection to the target
-     * 
-     * @param target
-     * @return IoTask<HttpStream> 
-     */
-    auto open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, Pool *> >;
-
-    static auto make() -> std::shared_ptr<Impl>;
-private:
-    ilias::TaskScope mScope;
-    ilias::TlsContext mTls;
-    std::map<Target, std::shared_ptr<Pool>, std::less<> > mPools; // The pool of connection
-    size_t mMaxConnections = 10; // The max connections per target
-};
-
 struct PoolSlotGuard {
     Pool *pool;
     
@@ -78,7 +56,7 @@ struct PoolSlotGuard {
 
 struct ResponseWrapper {
     std::shared_ptr<Client::Impl> d; // Extend the lifetime
-    Pool             *pool = nullptr; // The connection in witch pool?
+    std::shared_ptr<Pool> pool; // The connection in witch pool?
     HttpConnectionPtr conn;
     HttpStream        stream;
 
@@ -92,6 +70,7 @@ struct ResponseWrapper {
         }
         stream.close(); // Close the stream
         pool->returnConn(std::move(conn));
+        pool = nullptr;
         d = nullptr;
     }
 
@@ -108,9 +87,47 @@ struct ResponseWrapper {
     }
 };
 
-Client::Client() : d(Impl::make()) {}
+} // namespace
 
-auto Client::sendImpl(Client self, Request request) -> IoTask<Response> {
+/**
+ * @brief The hold client state
+ * 
+ */
+class Client::Impl : public std::enable_shared_from_this<Impl> {
+public:
+    Impl() = default;
+
+    /**
+     * @brief Open an connection to the target
+     * 
+     * @param target
+     * @return IoTask<HttpStream> 
+     */
+    auto open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, std::shared_ptr<Pool> > >;
+
+    /**
+     * @brief Mofiy the request for some necessary configuration (like Host, etc...)
+     * 
+     * @param request 
+     */
+    auto updateRequest(Request &request) -> void;
+
+    static auto make() -> std::shared_ptr<Impl>;
+private:
+    ilias::TaskScope mScope;
+    ilias::TlsContext mTls;
+    std::map<Target, std::shared_ptr<Pool>, std::less<> > mPools; // The pool of connection
+    size_t mMaxConnections = 10; // The max connections per target
+friend class Client;
+};
+
+Client::Client() : d(Impl::make()) {
+    MINIHTTP_INFO("Client::Client: TlsBackend {}", 
+        d->mTls.backend() == ilias::TlsBackend::OpenSSL ? "OpenSSL" : "Schannel"
+    );
+}
+
+auto Client::send(this Client self, Request request) -> IoTask<Response> {
     auto &d = self.d;
     auto &url = request.url();
 
@@ -118,13 +135,18 @@ auto Client::sendImpl(Client self, Request request) -> IoTask<Response> {
     if (!url.hasAuthority() || !url.effectivePort()) {
         co_return Err(HttpError::BadUrl);
     }
+    d->updateRequest(request);
 
     auto [conn, pool] = ILIAS_CO_TRY(co_await d->open(url));
-    auto guard = PoolSlotGuard {pool};
+    auto guard = PoolSlotGuard {pool.get()};
     auto stream = ILIAS_CO_TRY(co_await conn->sendStream());
 
     // Send the request
+    MINIHTTP_INFO("Client::send: send request to {}", url.toString());
     MINIHTTP_TRY(co_await stream.writeRequest(request.method(), url.requestTarget(), request.headers()));
+    if (!request.body().empty()) {
+        MINIHTTP_TRY(co_await stream.writeAll(request.body()));
+    }
     MINIHTTP_TRY(co_await stream.writeEnd());
     MINIHTTP_TRY(co_await stream.flush());
 
@@ -132,9 +154,10 @@ auto Client::sendImpl(Client self, Request request) -> IoTask<Response> {
     Headers rheaders {};
     Status  rstatus {};
     MINIHTTP_TRY(co_await stream.readResponse(rstatus, rheaders));
+    MINIHTTP_INFO("Client::send: send request to {} done", url.toString());
 
     // Build it as response
-    if (!request.stream()) {
+    if (!request.streaming()) {
         std::vector<std::byte> body {};
         MINIHTTP_TRY(co_await stream.readToEnd(body));
         guard.release(); // Release the guard
@@ -154,7 +177,11 @@ auto Client::sendImpl(Client self, Request request) -> IoTask<Response> {
     }
 }
 
-auto Client::Impl::open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, Pool *> > {
+auto Client::setMaxConnections(size_t max) -> void {
+    d->mMaxConnections = max;
+}
+
+auto Client::Impl::open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, std::shared_ptr<Pool> > > {
     // TODO: Manage the busy etc...
     auto host = url.host();
     auto port = url.effectivePort().value(); // We know it exists, checked 
@@ -162,6 +189,7 @@ auto Client::Impl::open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, P
     
     // Create a new pool if not exists
     if (it == mPools.end()) {
+        MINIHTTP_INFO("Pool[{}]::open: create a new pool", host);
         auto conn = std::make_shared<Pool>();
         auto [newIt, emplace] = mPools.emplace(std::pair {host, port}, conn);
         conn->maxConnections = mMaxConnections;
@@ -169,45 +197,38 @@ auto Client::Impl::open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, P
         it = newIt;
     }
 
-    auto pool = it->second.get();
+    auto pool = it->second;
     while (true) {
         if (!pool->idles.empty()) {
             auto conn = std::move(pool->idles.front());
             pool->idles.pop_front();
+            MINIHTTP_INFO("Pool[{}]::takeConn: {} / {} idles now", host, pool->idles.size(), pool->connectionsCount);
             co_return std::pair {std::move(conn), pool};
         }
         if (pool->connectionsCount < pool->maxConnections) {
             // Create a new connection
             pool->connectionsCount++;
             UrlStream stream {mTls, url};
-            PoolSlotGuard guard {pool};
+            PoolSlotGuard guard {pool.get()};
             MINIHTTP_TRY(co_await stream.connect());
 
             // Success
             auto conn = std::make_unique<HttpConnection>(std::move(stream));
             guard.release();
+            MINIHTTP_INFO("Pool[{}]::open {} / {} idles now", host, pool->idles.size(), pool->connectionsCount);
             co_return std::pair {std::move(conn), pool};
         }
         // Wait for a connection
+        MINIHTTP_INFO("Pool[{}]::open: wait for a connection idle", host);
         co_await pool->available;
     }
 }
 
-auto Pool::returnConn(HttpConnectionPtr conn) -> void {
-    if (conn && conn->isOpen()) { // Still valid
-        idles.emplace_back(std::move(conn));
-        available.set();
-    }
-    else {
-        releaseSlot();
-    }
-}
+auto Client::Impl::updateRequest(Request &request) -> void {
+    auto &url = request.url();
+    auto &headers = request.headers();
 
-auto Pool::releaseSlot() -> void {
-    if (connectionsCount > 0) {
-        connectionsCount--;
-    }
-    available.set();
+    headers.append(Headers::Host, url.host());
 }
 
 auto Client::Impl::make() -> std::shared_ptr<Impl> {
@@ -224,6 +245,25 @@ auto Client::Impl::make() -> std::shared_ptr<Impl> {
         ilias::spawn(async(d));
     };
     return {new Impl, deleter};
+}
+
+auto Pool::returnConn(HttpConnectionPtr conn) -> void {
+    if (conn && conn->isOpen()) { // Still valid
+        idles.emplace_back(std::move(conn));
+        MINIHTTP_INFO("Pool[{}]::returnConn: {} / {} idles now", it->first.first, idles.size(), connectionsCount);
+        available.set();
+    }
+    else {
+        releaseSlot();
+    }
+}
+
+auto Pool::releaseSlot() -> void {
+    if (connectionsCount > 0) {
+        connectionsCount--;
+    }
+    MINIHTTP_INFO("Pool[{}]::releaseSlot: {} left", it->first.first, connectionsCount);
+    available.set();
 }
 
 

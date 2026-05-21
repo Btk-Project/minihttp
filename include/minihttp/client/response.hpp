@@ -37,11 +37,19 @@ public:
         co_return text;
     }
 
+    /**
+     * @brief Get the status of the response
+     * 
+     * @return Status 
+     */
     auto status() const -> Status { return mStatus; }
+    auto statusCode() const -> int { return static_cast<int>(mStatus); }
     auto headers() const -> const Headers & { return mHeaders; }
 
     // Operator
     auto operator ==(const Response &rhs) const noexcept -> bool = default;
+
+    explicit operator bool() const noexcept { return bool(mReader); }
 private:
     Status  mStatus;
     Headers mHeaders; // The response headers

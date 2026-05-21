@@ -15,13 +15,9 @@ void ilias_main() {
     std::setlocale(LC_ALL, ".utf-8");
 #endif // _WIN32
 
-    auto tls = ilias::TlsContext();
-    auto url_stream = minihttp::UrlStream("https://www.baidu.com");
-    url_stream.setTlsContext(tls);
-    // if (!co_await url_stream.connect()) {
-    //     co_return;
-    // }
-    auto conn = minihttp::Http1Connection(std::move(url_stream));
+    auto tls = ilias::TlsContext {};
+    auto url_stream = minihttp::UrlStream {tls, "https://www.baidu.com"};
+    auto conn = minihttp::Http1Connection {std::move(url_stream)};
     auto stream = (co_await conn.sendStream()).value();
 
     auto sendHeaders = minihttp::Headers {

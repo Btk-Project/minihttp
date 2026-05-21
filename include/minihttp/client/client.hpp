@@ -3,8 +3,7 @@
 #include <minihttp/client/response.hpp>
 #include <minihttp/client/request.hpp>
 #include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/error.hpp>
+#include <minihttp/url.hpp>
 #include <memory>
 
 namespace minihttp::client {
@@ -38,12 +37,20 @@ public:
      * @param request The request to send
      * @return IoTask<Response> 
      */
-    auto send(Request request) -> IoTask<Response> {
-        return sendImpl(*this, std::move(request));
-    }
+    auto send(this Client self, Request request) -> IoTask<Response>;
+
+    /**
+     * @brief Set the Max Connections limit for a single domain
+     * 
+     * @param maxConn 
+     */
+    auto setMaxConnections(size_t maxConn) -> void;
 private:
-    static auto sendImpl(Client self, Request request) -> IoTask<Response>;
     std::shared_ptr<Impl> d;
 };
+
+inline auto Request::send(this Request self, Client &client) -> IoTask<Response> {
+    return client.send(std::move(self));
+}
 
 } // namespace minihttp::client
