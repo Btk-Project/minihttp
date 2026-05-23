@@ -74,6 +74,14 @@ public:
     auto body(this Self &&self, Buffer b) -> auto && { self.mBody.assign(b.begin(), b.end()); return std::forward_like<Self>(self); }
 
     /**
+     * @brief Set the body of the request
+     * 
+     * @param b The body of the request
+     */
+    template <typename Self>
+    auto body(this Self &&self, std::string_view s) -> auto && { return std::forward_like<Self>(self).body(ilias::makeBuffer(s)); }
+
+    /**
      * @brief Set an single header
      * 
      * @param key 
@@ -82,6 +90,16 @@ public:
      */
     template <typename Self>
     auto header(this Self &&self, std::string_view key, std::string_view value) -> auto && { self.mHeaders.append(key, value); return std::forward_like<Self>(self); }
+
+    /**
+     * @brief Set an single header
+     * 
+     * @param key 
+     * @param value 
+     * @return Self&& 
+     */
+    template <typename Self>
+    auto header(this Self &&self, Headers::WellKnownHeader key, std::string_view value) -> auto && { self.mHeaders.append(key, value); return std::forward_like<Self>(self); }
 
     /**
      * @brief Send the request to the server
@@ -99,6 +117,7 @@ public:
      */
     static auto get(Url url) -> Request { return Request {Method::Get, std::move(url)}; }
     static auto post(Url url) -> Request { return Request {Method::Post, std::move(url)}; }
+    static auto head(Url url) -> Request { return Request {Method::Head, std::move(url)}; }
 private:
     Method  mMethod;
     Url     mUrl;

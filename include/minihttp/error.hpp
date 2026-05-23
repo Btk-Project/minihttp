@@ -46,7 +46,8 @@ public:
 enum class HttpError : int {
     Ok = 0,
     BadUrl,  // The Url is Bad
-    BadHeader,
+    BadHeader, // The Header is Bad
+    BadResponse, // The Response is Bad
     BadLine, // The First line of the request is Bad
     BadState, // The current state of the HttpStream is Bad
     BadChunkFormat, // The chunk size string is Bad
@@ -74,6 +75,7 @@ inline auto HttpErrorCategory::message(int code) const -> std::string {
         case HttpError::Ok: return "Ok";
         case HttpError::BadUrl: return "Bad Url";
         case HttpError::BadHeader: return "Bad Header";
+        case HttpError::BadResponse: return "Bad Response";
         case HttpError::BadLine: return "Bad Line";
         case HttpError::BadState: return "Bad State";
         case HttpError::BadChunkFormat: return "Bad Chunk Format";

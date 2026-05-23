@@ -531,12 +531,12 @@ struct Parser<Query<UrlParams> > {
             auto item = std::string_view { subRange.begin(), subRange.end() };
             auto pos = item.find('=');
             if (pos == std::string_view::npos) { // No '='
-                params.emplace(Url::decodeComponent(item), std::string {});
+                params.emplace(Url::decodeComponent(item).value_or(""), std::string {});
                 continue;
             }
             auto key = item.substr(0, pos);
             auto value = item.substr(pos + 1);
-            params.emplace(Url::decodeComponent(key), Url::decodeComponent(value));
+            params.emplace(Url::decodeComponent(key).value_or(""), Url::decodeComponent(value).value_or(""));
         }
         co_return Query { std::move(params) };
     }

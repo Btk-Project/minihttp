@@ -42,6 +42,7 @@ public:
         Cookie,
         Host,
         Range,
+        AcceptEncoding,
     };
 
     Headers() = default;
@@ -94,7 +95,6 @@ public:
      * @param key 
      */
     auto remove(std::string_view key) -> void;
-
 
     /**
      * @brief Check this header contains this key
@@ -162,6 +162,13 @@ public:
      * 
      */
     auto clear() -> void;
+
+    /**
+     * @brief Get the ContentLength of the Headers
+     * 
+     * @return std::optional<size_t> 
+     */
+    auto contentLength() const -> std::optional<size_t>;
 
     auto operator =(const Headers &other) -> Headers & = default;
     auto operator =(Headers &&other) -> Headers & = default;
@@ -241,6 +248,7 @@ inline auto Headers::stringOf(WellKnownHeader header) -> std::string_view {
         case Host: return "Host"sv;
         case Cookie: return "Cookie"sv;
         case Range: return "Range"sv;
+        case AcceptEncoding: return "Accept-Encoding"sv;
         default: return ""sv;
     }
 }
@@ -279,6 +287,14 @@ inline auto Headers::empty() const -> bool {
 
 inline auto Headers::clear() -> void {
     return mValues.clear();
+}
+
+inline auto Headers::contentLength() const -> std::optional<size_t> {
+    auto v = value(ContentLength);
+    if (v.empty()) {
+        return std::nullopt;
+    }
+    return detail::parseInt<size_t>(v);
 }
 
 inline auto toString(Headers::WellKnownHeader header) -> std::string_view {

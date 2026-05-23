@@ -14,7 +14,7 @@ namespace minihttp::client {
  */
 class Response final : public ilias::ReadableExt<Response> {
 public:
-    explicit Response(Status status, Headers headers, ilias::DynReadable reader) : mStatus(status), mHeaders(std::move(headers)), mReader(std::move(reader)) {}
+    explicit Response(Status status, Headers headers, ilias::DynReadable reader);
     Response(Response &&) = default;
     Response() = default;
 
@@ -38,6 +38,20 @@ public:
     }
 
     /**
+     * @brief Get the response body as bytes
+     * @note This function will read the entire response body to memory, don't use for large responses
+     * 
+     * @return IoTask<std::vector<std::byte> > 
+     */
+    auto content() -> IoTask<std::vector<std::byte> > {
+        std::vector<std::byte> content;
+        if (auto res = co_await mReader.readToEnd(content); !res) {
+            co_return Err(res.error());
+        }
+        co_return content;
+    } 
+
+    /**
      * @brief Get the status of the response
      * 
      * @return Status 
@@ -48,6 +62,7 @@ public:
 
     // Operator
     auto operator ==(const Response &rhs) const noexcept -> bool = default;
+    auto operator =(Response &&) noexcept -> Response & = default;
 
     explicit operator bool() const noexcept { return bool(mReader); }
 private:

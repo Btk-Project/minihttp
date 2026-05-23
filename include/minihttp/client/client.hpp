@@ -32,6 +32,27 @@ public:
     }
 
     /**
+     * @brief Send an head request
+     * 
+     * @param url 
+     * @return IoTask<Response> 
+     */
+    auto head(Url url) -> IoTask<Response> {
+        return send(Request::head(std::move(url)));
+    }
+
+    /**
+     * @brief Send a post request
+     * 
+     * @param url The url to send the request to
+     * @param body The body of the request (it will be copy into internal buffer)
+     * @return IoTask<Response> 
+     */
+    auto post(Url url, std::string_view body = {}) -> IoTask<Response> {
+        return send(Request::post(std::move(url)).body(body));
+    }
+
+    /**
      * @brief Send the request to the target, wait for the response
      * 
      * @param request The request to send

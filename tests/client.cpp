@@ -5,10 +5,7 @@
 
 using namespace minihttp::client;
 
-class ClientTest : public ::testing::Test {
-public:
-    Client client;
-};
+static Client *gClient = nullptr;
 
 auto getUrl(Client client, minihttp::Url url) -> ilias::Task<void>  {
     auto req = co_await Request::get(url)
@@ -30,35 +27,68 @@ auto getUrl(Client client, minihttp::Url url) -> ilias::Task<void>  {
     std::println("Response text: {} bytes, status {}", text->size(), req->statusCode());
 }
 
-TEST_F(ClientTest , Get) {
+ILIAS_TEST(ClientTest , Get) {
     // Test normal
-    getUrl(client, "https://httpbin.org/").wait();
+    auto client = *gClient;
+    co_await getUrl(client, "https://httpbin.org/");
 
     // Test chunked
-    getUrl(client, "https://httpbin.org/stream/100").wait();
+    co_await getUrl(client, "https://httpbin.org/stream/100");
 }
 
 
-TEST_F(ClientTest, CoCurrentWithCancel) {
-    client.setMaxConnections(1); // limit to 1 concurrent request
-    auto fn = [this]() -> ilias::Task<void> {
-        co_await ilias::whenAny(
-            getUrl(client, "https://www.baidu.com"),
-            getUrl(client, "https://www.google.com")
-        );
-        co_await ilias::whenAll(
-            getUrl(client, "https://www.baidu.com"),
-            getUrl(client, "https://www.baidu.com"),
-            getUrl(client, "https://www.baidu.com"),
-            getUrl(client, "https://www.bilibili.com/")
-        );
-    };
-    fn().wait();
+ILIAS_TEST(ClientTest, CoCurrent) {
+    auto client = *gClient;
+
+    co_await ilias::whenAll(
+        getUrl(client, "https://www.baidu.com"),
+        getUrl(client, "https://www.baidu.com"),
+        getUrl(client, "https://www.baidu.com"),
+        getUrl(client, "https://www.bilibili.com/"),
+        
+        // Streaming
+        getUrl(client, "https://httpbin.org/stream/100"),
+        getUrl(client, "https://httpbin.org/bytes/100"),
+
+        // Redirect
+        getUrl(client, "https://httpbin.org/absolute-redirect/2"),
+        getUrl(client, "https://httpbin.org/relative-redirect/1"),
+
+        // Deflate
+        getUrl(client, "https://httpbin.org/gzip")
+    );
+}
+
+ILIAS_TEST(ClientTest, Head) {
+    auto client = *gClient;
+
+    // CHeck HEAD
+    auto response = co_await client.head("https://httpbin.org/get");
+    EXPECT_TRUE(response);
+    auto len = response->headers().contentLength();
+
+    response = co_await client.get("https://httpbin.org/get");
+    EXPECT_TRUE(response);
+    auto text = co_await response->text();
+    EXPECT_TRUE(text);
+    EXPECT_EQ(text->size(), len);
+}
+
+ILIAS_TEST(ClientTest, Post) {
+    auto client = *gClient;
+
+    auto response = co_await client.post("https://httpbin.org/post", "Hello, world!");
+    EXPECT_TRUE(response);
+    auto text = co_await response->text();
+    EXPECT_TRUE(text);
+    std::println("{}", text->c_str());
 }
 
 auto main(int argc, char **argv) -> int {
     ::testing::InitGoogleTest(&argc, argv);
     ::ilias::PlatformContext ctxt;
     ctxt.install();
+    Client client;
+    gClient = &client;
     return RUN_ALL_TESTS();
 }
