@@ -96,6 +96,7 @@ struct ResponseWrapper {
     }
 };
 
+#if defined(MINIHTTP_ZLIB)
 // Handle the zgip opaquetly
 template <typename T>
 struct GzipWrapper {
@@ -110,6 +111,7 @@ struct GzipWrapper {
     auto close() {
         if (stream) {
             ::inflateEnd(stream.get());
+            stream = nullptr;
         }
         reader = {};
     }
@@ -155,6 +157,7 @@ struct GzipWrapper {
         co_return readed;
     }
 };
+#endif
 
 } // namespace
 
@@ -210,9 +213,10 @@ auto Client::send(this Client self, Request request) -> IoTask<Response> {
         if (!url.hasAuthority() || !url.effectivePort()) {
             co_return Err(HttpError::BadUrl);
         }
-        auto [conn, pool] = ILIAS_CO_TRY(co_await d->open(url));
+        ILIAS_CO_TRY(auto res, co_await d->open(url));
+        auto &[conn, pool] = res;
         auto guard = PoolSlotGuard {pool.get()};
-        auto stream = ILIAS_CO_TRY(co_await conn->sendStream());
+        ILIAS_CO_TRY(auto stream, co_await conn->sendStream());
 
         // Send the request
         MINIHTTP_INFO("Client::send: send request to {}", url.toString());

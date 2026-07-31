@@ -13,24 +13,25 @@ auto handleConn(ilias::TcpClient tcpStream) -> ilias::IoTask<void> {
     auto path = std::string {};
     auto headers = minihttp::Headers {};
     while (true) {
-        auto stream = ILIAS_CO_TRY(co_await conn.recvStream());
+        ILIAS_CO_TRY(auto stream, co_await conn.recvStream());
         path.clear();
         headers.clear();
 
-        ILIAS_CO_TRY(co_await stream.readRequest(method, path, headers));
-        ILIAS_CO_TRY(co_await stream.writeResponse(minihttp::Status::Ok, {}));
-        ILIAS_CO_TRY(co_await stream.writeAll("<html><body>Hello World!</body></html>"_bin));
-        ILIAS_CO_TRY(co_await stream.writeEnd());
-        ILIAS_CO_TRY(co_await stream.flush());
+        ILIAS_CO_TRYV(co_await stream.readRequest(method, path, headers));
+        ILIAS_CO_TRYV(co_await stream.writeResponse(minihttp::Status::Ok, {}));
+        ILIAS_CO_TRYV(co_await stream.writeAll("<html><body>Hello World!</body></html>"_bin));
+        ILIAS_CO_TRYV(co_await stream.writeEnd());
+        ILIAS_CO_TRYV(co_await stream.flush());
     }
     co_return {};
 }
 
 auto server() -> ilias::IoTask<void> {
-    auto listener = ILIAS_CO_TRY(co_await ilias::TcpListener::bind("127.0.0.1:25565"));
+    ILIAS_CO_TRY(auto listener, co_await ilias::TcpListener::bind("127.0.0.1:25565"));
     std::cout << "Listening on " << listener.localEndpoint().value().toString() << std::endl;
     while (true) {
-        auto [stream, addr] = ILIAS_CO_TRY(co_await listener.accept());
+        ILIAS_CO_TRY(auto res, co_await listener.accept());
+        auto &[stream, addr] = res;
         std::cout << "Accepted connection from " << addr.toString() << std::endl;
         ilias::spawn(handleConn(std::move(stream)));
     }
