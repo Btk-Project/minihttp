@@ -326,7 +326,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
         }
         headers.clear();
         fullPath.clear();
-        MINIHTTP_TRY(co_await stream->readRequest(method, fullPath, headers));
+        ILIAS_CO_TRYV(co_await stream->readRequest(method, fullPath, headers));
 
 #if !defined(NDEBUG)
         ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
@@ -357,20 +357,20 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
             .content = BodyStream { *stream },
         };
         auto response = co_await (*handler)(request);
-        MINIHTTP_TRY(co_await stream->writeResponse(response.status, response.headers));
+        ILIAS_CO_TRYV(co_await stream->writeResponse(response.status, response.headers));
         if (response.content) { // If the response has content
             ilias_for_await(auto &chunk, response.content) { // Write all the content
                 if (!chunk) {
                     co_return Err(chunk.error());
                 }
-                MINIHTTP_TRY(co_await stream->writeAll(chunk->data));
+                ILIAS_CO_TRYV(co_await stream->writeAll(chunk->data));
                 if (chunk->flush) {
-                    MINIHTTP_TRY(co_await stream->flush());
+                    ILIAS_CO_TRYV(co_await stream->flush());
                 }
             }
         }
-        MINIHTTP_TRY(co_await stream->writeEnd());
-        MINIHTTP_TRY(co_await stream->flush());
+        ILIAS_CO_TRYV(co_await stream->writeEnd());
+        ILIAS_CO_TRYV(co_await stream->flush());
     }
 }
 
@@ -494,7 +494,7 @@ template <>
 struct Parser<Blob<std::vector<std::byte> > > {
     auto parse(Request &request) -> IoTask<Blob<std::vector<std::byte> > > {
         auto vec = std::vector<std::byte> {};
-        MINIHTTP_TRY(co_await request.content.readToEnd(vec));
+        ILIAS_CO_TRYV(co_await request.content.readToEnd(vec));
         co_return Blob { .blob = std::move(vec) };
     }
 };
@@ -510,7 +510,7 @@ template <>
 struct Parser<Text<std::string> > {
     auto parse(Request &request) -> IoTask<Text<std::string> > {
         auto str = std::string {};
-        MINIHTTP_TRY(co_await request.content.readToEnd(str));
+        ILIAS_CO_TRYV(co_await request.content.readToEnd(str));
         co_return Text { .text = std::move(str) };
     }
 };

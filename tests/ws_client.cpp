@@ -18,16 +18,16 @@ auto consoleInput(auto &ws) -> ilias::IoTask<void> {
             line->pop_back();
         }
 #if 0
-        MINIHTTP_TRY(co_await ws.writeText(*line));
+        ILIAS_CO_TRYV(co_await ws.writeText(*line));
 #else
         auto writer = co_await ws.writeMessage(minihttp::WsMessageType::Text);
         if (!writer) {
             co_return ilias::Err(writer.error());
         }
-        MINIHTTP_TRY(co_await writer->write(ilias::makeBuffer(*line)));
-        MINIHTTP_TRY(co_await writer->shutdown());
+        ILIAS_CO_TRYV(co_await writer->write(ilias::makeBuffer(*line)));
+        ILIAS_CO_TRYV(co_await writer->shutdown());
 #endif
-        MINIHTTP_TRY(co_await ws.flush());
+        ILIAS_CO_TRYV(co_await ws.flush());
     }
     co_return {};
 }
@@ -38,7 +38,7 @@ auto wsReader(auto &ws) -> ilias::IoTask<void> {
     auto buffer = std::vector<std::byte> {};
     auto type = minihttp::WsMessageType {};
     while (true) {
-        MINIHTTP_TRY(co_await ws.readContent(buffer, type));
+        ILIAS_CO_TRYV(co_await ws.readContent(buffer, type));
         auto text = std::string_view { reinterpret_cast<char*>(buffer.data()), buffer.size() };
         std::cout << "Received: " << text << std::endl;
     }
@@ -50,7 +50,7 @@ auto wsReader(auto &ws) -> ilias::IoTask<void> {
             co_return ilias::Err(reader.error());
         }
         content.clear();
-        MINIHTTP_TRY(co_await reader->readToEnd(content));
+        ILIAS_CO_TRYV(co_await reader->readToEnd(content));
         std::cout << "Received: " << content << std::endl;
     }
 #endif
@@ -66,9 +66,9 @@ auto wsTest() -> ilias::IoTask<void> {
     auto headers = minihttp::Headers {
         { "Host", "echo.websocket.org" }  
     };
-    MINIHTTP_TRY(co_await ws.open("/", headers));
-    MINIHTTP_TRY(co_await ws.writeText("Hello, world!"));
-    MINIHTTP_TRY(co_await ws.flush());
+    ILIAS_CO_TRYV(co_await ws.open("/", headers));
+    ILIAS_CO_TRYV(co_await ws.writeText("Hello, world!"));
+    ILIAS_CO_TRYV(co_await ws.flush());
 
     // Start
     auto [console, reader, quit] = co_await ilias::whenAny(
@@ -87,8 +87,8 @@ auto wsTest() -> ilias::IoTask<void> {
     }
 
     // Bye
-    MINIHTTP_TRY(co_await ws.shutdown());
-    MINIHTTP_TRY(co_await ws.flush());
+    ILIAS_CO_TRYV(co_await ws.shutdown());
+    ILIAS_CO_TRYV(co_await ws.flush());
     co_return {};
 }
 

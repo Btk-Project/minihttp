@@ -1,10 +1,10 @@
 add_rules("mode.debug", "mode.release")
 add_repositories("btk-repo https://github.com/Btk-Project/xmake-repo.git")
-add_requires("ilias")
+add_requires("ilias", {configs = {debug = true}})
 set_languages("c++latest")
 set_encodings("utf-8")
 
-add_rules("plugin.compile_commands.autoupdate", {lsp = "clangd", outputdir = ".vscode"})
+add_rules("plugin.compile_commands.autoupdate", {lsp = "clangd", outputdir = "./build"})
 
 add_includedirs("./include")
 
