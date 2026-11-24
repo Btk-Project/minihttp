@@ -13,7 +13,7 @@ namespace minihttp {
  * @brief The url stream class, it takes a url and connect to it, and provide a stream to read from and write to
  * 
  */
-class UrlStream final : public ilias::StreamMethod<UrlStream> {
+class UrlStream final : public ilias::StreamExt<UrlStream> {
 public:
     UrlStream() = default;
     UrlStream(const UrlStream &) = delete;
@@ -143,10 +143,10 @@ public:
                 co_return Err(IoError::SocketIsNotConnected);
             },
             [](ilias::TcpStream &stream) -> IoTask<void> {
-                return stream.flush();
+                return stream.flush() | ilias::toTask;
             },
             [](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
-                return stream.flush();
+                return stream.flush() | ilias::toTask;
             }
         };
         return std::visit(visitor, mStorage);
@@ -158,10 +158,10 @@ public:
                 co_return Err(IoError::SocketIsNotConnected);
             },
             [](ilias::TcpStream &stream) -> IoTask<void> {
-                return stream.shutdown();
+                return stream.shutdown() | ilias::toTask;
             },
             [](ilias::TlsStream<ilias::TcpStream> &stream) -> IoTask<void> {
-                return stream.shutdown();
+                return stream.shutdown() | ilias::toTask;
             }
         };
         return std::visit(visitor, mStorage);
