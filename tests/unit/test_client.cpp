@@ -1,11 +1,11 @@
-#include <minihttp/client.hpp>
-#include <ilias/platform.hpp>
-#include <ilias/testing.hpp>
-#include <print>
+module;
+
+#include <ilias/macros.hpp>
+#include <gtest/gtest.h>
+
+module minihttp;
 
 using namespace minihttp::client;
-
-static Client *gClient = nullptr;
 
 auto getUrl(Client client, minihttp::Url url) -> ilias::Task<void>  {
     auto req = co_await Request::get(url)
@@ -29,7 +29,7 @@ auto getUrl(Client client, minihttp::Url url) -> ilias::Task<void>  {
 
 ILIAS_TEST(ClientTest , Get) {
     // Test normal
-    auto client = *gClient;
+    Client client;
     co_await getUrl(client, "https://httpbin.org/");
 
     // Test chunked
@@ -38,7 +38,7 @@ ILIAS_TEST(ClientTest , Get) {
 
 
 ILIAS_TEST(ClientTest, CoCurrent) {
-    auto client = *gClient;
+    Client client;
 
     co_await ilias::whenAll(
         getUrl(client, "https://www.baidu.com"),
@@ -60,14 +60,14 @@ ILIAS_TEST(ClientTest, CoCurrent) {
 }
 
 ILIAS_TEST(ClientTest, Head) {
-    auto client = *gClient;
+    Client client;
 
     // CHeck HEAD
-    auto response = co_await client.head("https://httpbin.org/get");
+    auto response = co_await client.head("https://httpbin.org/bytes/100");
     EXPECT_TRUE(response);
     auto len = response->headers().contentLength();
 
-    response = co_await client.get("https://httpbin.org/get");
+    response = co_await client.get("https://httpbin.org/bytes/100");
     EXPECT_TRUE(response);
     auto text = co_await response->text();
     EXPECT_TRUE(text);
@@ -75,20 +75,11 @@ ILIAS_TEST(ClientTest, Head) {
 }
 
 ILIAS_TEST(ClientTest, Post) {
-    auto client = *gClient;
+    Client client;
 
     auto response = co_await client.post("https://httpbin.org/post", "Hello, world!");
     EXPECT_TRUE(response);
     auto text = co_await response->text();
     EXPECT_TRUE(text);
     std::println("{}", text->c_str());
-}
-
-auto main(int argc, char **argv) -> int {
-    ::testing::InitGoogleTest(&argc, argv);
-    ::ilias::PlatformContext ctxt;
-    ctxt.install();
-    Client client;
-    gClient = &client;
-    return RUN_ALL_TESTS();
 }

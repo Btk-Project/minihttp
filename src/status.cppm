@@ -1,7 +1,8 @@
-#pragma once
-#include <stdexcept>
+export module minihttp:status;
 
-namespace minihttp {
+import std;
+
+export namespace minihttp {
     
 enum class Status {
     // 1xx: Informational
@@ -176,3 +177,11 @@ constexpr auto toString(Status status) noexcept -> std::string_view {
 }
 
 } // namespace minihttp
+
+// Formatter
+template <>
+struct std::formatter<minihttp::Status> : std::formatter<std::string_view> {
+    auto format(const minihttp::Status &status, auto &ctxt) const {
+        return formatter<std::string_view>::format(toString(status), ctxt);
+    }
+};

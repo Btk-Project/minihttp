@@ -1,11 +1,14 @@
-#pragma once
+module;
 
-#include <minihttp/defines.hpp>
-#include <minihttp/url.hpp>
-#include <ilias/net.hpp>
-#include <ilias/tls.hpp>
-#include <ilias/io.hpp>
-#include <variant>
+#include <ilias/macros.hpp>
+
+export module minihttp:url_stream;
+
+import :prelude;
+import :url;
+
+import ilias;
+import std;
 
 namespace minihttp {
 
@@ -13,19 +16,17 @@ namespace minihttp {
  * @brief The url stream class, it takes a url and connect to it, and provide a stream to read from and write to
  * 
  */
-class UrlStream final : public ilias::StreamExt<UrlStream> {
+export class UrlStream final : public ilias::StreamExt<UrlStream> {
 public:
-    UrlStream() = default;
-    UrlStream(const UrlStream &) = delete;
     UrlStream(UrlStream &&) = default;
-    ~UrlStream() = default;
+    UrlStream() = default;
 
     /**
      * @brief Construct a new Url Stream object
      * 
      * @param url The url to connect to
      */
-    UrlStream(const Url &url) : mHost(url.host()), mPort(url.effectivePort().value_or(0)) {
+    explicit UrlStream(const Url &url) : mHost(url.host()), mPort(url.effectivePort().value_or(0)) {
         if (url.scheme() == "https") {
             mTls = true;
         }
@@ -40,7 +41,7 @@ public:
      * @param ctxt The Tls context to use
      * @param url The url to connect to
      */
-    UrlStream(ilias::TlsContext &ctxt, const Url &url) : UrlStream(url) { mTlsCtxt = &ctxt; }
+    explicit UrlStream(ilias::TlsContext &ctxt, const Url &url) : UrlStream(url) { mTlsCtxt = &ctxt; }
 
     /**
      * @brief Do the connect to the url
@@ -57,15 +58,13 @@ public:
         if (mHost.empty() || mPort == 0) {
             co_return Err(IoError::InvalidArgument);
         }
-        // Then do the connect
-        auto addr = co_await ilias::AddressInfo::fromHostname(mHost, std::to_string(mPort));
-        if (!addr) {
-            co_return Err(addr.error());
-        }
 
+        ILIAS_CO_TRY(auto addr, co_await ilias::AddressInfo::fromHostname(mHost, std::to_string(mPort)));
+        
+        // Then do the connect
         ilias::TcpStream tcp;
         std::error_code lastErr;
-        for (auto endpoint : addr->endpoints()) {
+        for (auto endpoint : addr.endpoints()) {
             auto res = co_await ilias::TcpStream::connect(endpoint);
             if (!res) {
                 lastErr = res.error();
@@ -82,7 +81,7 @@ public:
             co_return {};
         }
         // We need to do the tls handshake
-        ilias::TlsStream stream {*mTlsCtxt, std::move(tcp)};
+        ilias::TlsStream stream{*mTlsCtxt, std::move(tcp)};
         stream.setHostname(mHost);
         if (auto res = co_await stream.handshake(ilias::TlsRole::Client); !res) {
             co_return Err(res.error());

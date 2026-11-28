@@ -6,8 +6,6 @@ set_encodings("utf-8")
 
 add_rules("plugin.compile_commands.autoupdate", {lsp = "clangd", outputdir = "./build"})
 
-add_includedirs("./include")
-
 -- Compression & decompression
 option("gzip")
     set_default(true)
@@ -26,8 +24,6 @@ option_end()
 if has_config("dev") then
     add_requires("gtest")
     add_requires("spdlog", {configs = {std_format = true, header_only = false} })
-    add_packages("spdlog")
-    add_defines("MINIHTTP_USE_LOG")
 end
 
 if has_config("deflate") then
@@ -37,70 +33,23 @@ end
 -- Core lib
 target("minihttp")
     add_packages("ilias", {public = true})
+    add_includedirs("src")
     add_files("src/**.cpp")
-    set_kind("static")
+    add_files("src/**.cppm")
     
     -- Require zlib...
-    if has_config("gzip") then
+    if has_config("deflate") then
         add_packages("zlib")
     end
+
+    -- Testing...
+    if has_config("dev") then
+        add_defines("MINIHTTP_USE_LOG")
+        add_packages("gtest", "spdlog")
+        add_files("tests/**.cpp")
+        add_tests("test")
+        set_kind("binary")
+    else
+        set_kind("static")
+    end
 target_end()
-
-
--- Testing
-if has_config("dev") then
-    target("test_url_stream")
-        add_tests("test_url_stream")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/url_stream.cpp")
-        add_deps("minihttp")
-    target_end()
-
-    target("test_h1_client")
-        add_tests("test_h1")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/h1_client.cpp")
-        add_deps("minihttp")
-    target_end()
-
-    target("test_h1_server")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/h1_server.cpp")
-        add_deps("minihttp")
-    target_end()
-
-    target("test_router")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/router.cpp")
-        add_deps("minihttp")
-    target_end()
-
-    target("test_ws_client")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/ws_client.cpp")
-        add_deps("minihttp")
-    target_end()
-
-    target("test_client")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/client.cpp")
-        add_deps("minihttp")
-        add_packages("ilias", "gtest")
-    target_end()
-
-    target("test_url")
-        add_tests("test_url")
-        set_default(false)
-        set_kind("binary")
-        add_files("tests/url.cpp")
-        add_deps("minihttp")
-        add_packages("ilias", "gtest")
-    target_end()
-
-end

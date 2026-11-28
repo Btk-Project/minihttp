@@ -1,8 +1,8 @@
-#pragma once
+export module minihttp:error;
 
-#include <system_error>
+import std;
 
-namespace minihttp {
+export namespace minihttp {
 
 /**
  * @brief The Http Error
@@ -32,8 +32,8 @@ enum class WsError : int {
 };
 
 // Create a std::error_code from an Error
-extern auto make_error_code(HttpError error) noexcept -> std::error_code;
-extern auto make_error_code(WsError error) noexcept -> std::error_code;
+auto make_error_code(HttpError error) noexcept -> std::error_code;
+auto make_error_code(WsError error) noexcept -> std::error_code;
 
 } // namespace minihttp
 

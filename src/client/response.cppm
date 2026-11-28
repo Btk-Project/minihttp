@@ -1,12 +1,13 @@
-#pragma once
+export module minihttp:response;
 
-#include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/status.hpp>
-#include <minihttp/url.hpp>
-#include <ilias/io.hpp>
+import :prelude;
+import :headers;
+import :status;
 
-namespace minihttp::client {
+import ilias;
+import std;
+
+export namespace minihttp::client {
 
 /**
  * @brief The HTTP response. the readable bytes stream

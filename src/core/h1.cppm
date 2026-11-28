@@ -1,22 +1,20 @@
-#pragma once
+module;
 
-#include <minihttp/detail/str.hpp>
-#include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/method.hpp>
-#include <minihttp/status.hpp>
-#include <minihttp/error.hpp>
-#include <ilias/sync/event.hpp>
-#include <ilias/io.hpp>
-#include <charconv>
-#include <optional>
+#include <ilias/macros.hpp>
 #include <cassert>
-#include <cctype>
-#include <array>
 
-namespace minihttp {
+export module minihttp:h1;
 
-using ilias::Stream;
+import :prelude;
+import :headers;
+import :status;
+import :method;
+import :error;
+
+import ilias;
+import std;
+
+export namespace minihttp {
 
 template <Stream T>
 class Http1Stream;
@@ -258,19 +256,16 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
         size_t readed = 0;
         while (!buffer.empty()) {
             if (!mRead.chunkedSize) { // We need to read the chunk size
-                auto line = co_await stream().getline("\r\n");
-                if (!line) {
-                    co_return Err(line.error());
-                }
+                ILIAS_CO_TRY(auto line, co_await stream().getline("\r\n"));
                 size_t size = 0;
-                std::string_view chunk{*line};
+                std::string_view chunk{line};
                 // RFC 9112 7.1.1: chunk-size can be followed by chunk extensions.
                 // We do not expose extensions, so ignore them before parsing the size.
                 if (auto pos = chunk.find(';'); pos != std::string_view::npos) {
                     chunk = chunk.substr(0, pos);
                 }
                 auto [ptr, ec] = std::from_chars(chunk.data(), chunk.data() + chunk.size(), size, 16);
-                if (ec != std::errc() || ptr != chunk.data() + chunk.size()) {
+                if (ec != std::errc{} || ptr != chunk.data() + chunk.size()) {
                     co_return Err(HttpError::BadChunkFormat);
                 }
                 mRead.chunkedSize = size;
@@ -279,20 +274,15 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
             // Read some data
             auto min = std::min(mRead.chunkLeft, buffer.size());
             if (min != 0) { // Have the space to read
-                auto res = co_await stream().read(buffer.subspan(0, min));
-                if (!res) {
-                    co_return Err(res.error());
-                }
+                ILIAS_CO_TRY(auto n, co_await stream().read(buffer.subspan(0, min)));
                 // Do the advance
-                mRead.chunkLeft -= *res;
-                readed += *res;
-                buffer = buffer.subspan(*res);
+                mRead.chunkLeft -= n;
+                readed += n;
+                buffer = buffer.subspan(n);
             }
             if (mRead.chunkLeft == 0) { // Finished reading the chunk, skip the delimiter
                 std::array<std::byte, 2> delim {};
-                if (auto res = co_await stream().readAll(delim); !res) {
-                    co_return Err(res.error());
-                }
+                ILIAS_CO_TRYV(co_await stream().readAll(delim));
                 if (delim != std::to_array({std::byte{'\r'}, std::byte{'\n'}})) {
                     co_return Err(HttpError::BadChunkFormat);
                 }
@@ -321,13 +311,11 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
     // GET / HTTP/1.1\r\n
     // K:V\r\n
     // \r\n
-    auto line = co_await stream().getline("\r\n");
-    if (!line) {
-        co_return Err(line.error());
-    }
+    ILIAS_CO_TRY(auto line, co_await stream().getline("\r\n"));
+
     // Split by space
     {
-        std::string_view view(*line);
+        std::string_view view{line};
         std::string_view m, p, v; // Method, path, version
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
@@ -338,7 +326,7 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
 
         pos = view.find(' ');
         if (pos == std::string_view::npos) {
-            co_return Err(HttpError::BadLine);
+            co_return Err<HttpError>(HttpError::BadLine);
         }
         p = view.substr(0, pos);
         view.remove_prefix(pos + 1);
@@ -358,10 +346,10 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
 
         path.assign(p);
     }
+
     // Headers left
-    if (auto res = co_await readHeaders(header); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await readHeaders(header));
+    
     // Check if this request has body?
     if (!mRead.contentLength && !mRead.chunked) {
         mRead.eof = true;
@@ -377,13 +365,10 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
     if (!mWrite.end) { // The request must be send, otherwise we can't read the response
         co_return Err(HttpError::BadState);
     }
-    auto line = co_await stream().getline("\r\n");
-    if (!line) {
-        co_return Err(line.error());
-    }
+    ILIAS_CO_TRY(auto line, co_await stream().getline("\r\n"));
     // Split by space
     {
-        std::string_view view{*line};
+        std::string_view view{line};
         std::string_view v, s, r; // Version, status, reason
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
@@ -415,9 +400,8 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
         status = static_cast<Status>(statusCode);
     }
     // Headers left
-    if (auto res = co_await readHeaders(header); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await readHeaders(header));
+
     // Check if this response has body?
     if (mMethod == Method::Head) {
         mRead.eof = true;
@@ -437,7 +421,7 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
     }
     if (!mWrite.headerEnd) {
         if (auto res = co_await stream().writeAll("Transfer-Encoding: chunked\r\n\r\n"_bin); !res) {
-            co_return Err(res.error());
+            co_return Err<std::error_code>(res.error());
         }
         mWrite.chunked = true;
         mWrite.headerEnd = true;
@@ -446,11 +430,11 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
         assert(mWrite.headerEnd && !mWrite.chunked);
         auto left = std::min(buffer.size(), *mWrite.contentLength);
         if (left == 0) {
-            co_return Err(HttpError::BadState);
+            co_return Err<HttpError>(HttpError::BadState);
         }
         auto res = co_await stream().writeAll(buffer.subspan(0, left));
         if (!res) {
-            co_return Err(res.error());
+            co_return Err<std::error_code>(res.error());
         }
         *mWrite.contentLength -= *res;
         co_return *res;
@@ -459,18 +443,18 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
         char buf[18] {0}; // uint64_t to hex, max 16 chars + "\r\n"
         auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), buffer.size(), 16);
         if (ec != std::errc{}) { // Why?
-            co_return Err(IoError::Other);
+            co_return Err<IoError::Code>(IoError::Other);
         }
         *(end++) = '\r';
         *(end++) = '\n';
         if (auto res = co_await stream().writeAll(ilias::makeBuffer(buf, end - buf)); !res) {
-            co_return Err(res.error());   
+            co_return Err<std::error_code>(res.error());   
         }
         if (auto res = co_await stream().writeAll(buffer); !res) {
-            co_return Err(res.error());
+            co_return Err<std::error_code>(res.error());
         }
         if (auto res = co_await stream().writeAll("\r\n"_bin); !res) {
-            co_return Err(res.error());
+            co_return Err<std::error_code>(res.error());
         }
         co_return buffer.size(); // All bytes are written
     }
@@ -486,15 +470,11 @@ auto Http1Stream<T>::writeEnd() -> IoTask<void> {
                 buffer = "Content-Length: 0\r\n\r\n"_bin; // No body
             }
         }
-        if (auto res = co_await stream().writeAll(buffer); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await stream().writeAll(buffer));
     }
     if (mWrite.chunked) {
         // Write the final chunk
-        if (auto res = co_await stream().writeAll("0\r\n\r\n"_bin); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await stream().writeAll("0\r\n\r\n"_bin));
     }
     if (mWrite.contentLength && *mWrite.contentLength != 0) {
         co_return Err(HttpError::BadState);
@@ -547,10 +527,8 @@ auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
     std::string line;
     while (true) {
         line.clear();
-        if (auto res = co_await stream().readline(line, "\r\n"); !res) {
-            co_return Err(res.error());
-        }
-        auto view = std::string_view(line);
+        ILIAS_CO_TRYV(co_await stream().readline(line, "\r\n"));
+        std::string_view view{line};
         if (view.empty()) {
             co_return Err(IoError::UnexpectedEOF);
         }
@@ -617,16 +595,14 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
         size_t len = 0;
         auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), len);
         if (ec != std::errc{} || ptr != str.data() + str.size()) {
-            co_return Err(HttpError::BadHeader);
+            co_return Err<HttpError>(HttpError::BadHeader);
         }
         mWrite.contentLength = len;
         mWrite.payload = true;
         mWrite.headerEnd = true;
         line += "\r\n";
     }
-    if (auto res = co_await stream().writeAll(ilias::makeBuffer(line)); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await stream().writeAll(ilias::makeBuffer(line)));
     co_return {};
 }
 

@@ -1,19 +1,17 @@
-#pragma once
+module;
 
-#include <minihttp/detail/fn.hpp> // FnLike, FnTraits
-#include <minihttp/headers.hpp> // Headers
-#include <minihttp/status.hpp> // Status
-#include <minihttp/method.hpp> // Method
-#include <minihttp/url.hpp> // Url
-#include <minihttp/h1.hpp> // Http1Connection
-#include <ilias/task.hpp> // TcpListener
-#include <ilias/net.hpp> // TcpListener
-#include <ilias/io.hpp> // Stream, StreamView
-#include <unordered_map>
-#include <functional>
-#include <ranges> // views::split
-#include <string>
-#include <span>
+#include <ilias/macros.hpp>
+#include "log.hpp"
+
+export module minihttp:router;
+
+import :functional;
+import :prelude;
+import :url;
+import :h1;
+
+import ilias;
+import std;
 
 namespace minihttp::server {
 namespace detail {
@@ -328,9 +326,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
         fullPath.clear();
         ILIAS_CO_TRYV(co_await stream->readRequest(method, fullPath, headers));
 
-#if !defined(NDEBUG)
-        ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
-#endif // NDEBUG
+        MINIHTTP_INFO("[minihttp] {}: {}", method, fullPath);
 
         // Process the path if it has params
         auto path = std::string_view { fullPath };
@@ -349,7 +345,7 @@ inline auto Router::handle(StreamView connStream) -> IoTask<void> {
         }
 
         // Invoke it
-        auto request = Request {
+        Request request {
             .method = method,
             .path = path,
             .params = params,
@@ -387,7 +383,7 @@ inline auto Router::addHandler(Method method, std::string_view path, DynHandler 
     // '/root/' -> ["root", ""]
     // '/' -> [""]
     if (!path.starts_with('/')) {
-        MINIHTTP_THROW(std::invalid_argument("Invalid path: " + std::string(path) + ", Path should start with '/'"));
+        throw(std::invalid_argument("Invalid path: " + std::string(path) + ", Path should start with '/'"));
     }
     path.remove_prefix(1);
     auto curNode = &mRoot;
@@ -398,7 +394,7 @@ inline auto Router::addHandler(Method method, std::string_view path, DynHandler 
         auto subPath = std::string_view { subRange.begin(), subRange.end() };
         if (subPath.empty()) {
             if (emptyOnce) { // '/root//'
-                MINIHTTP_THROW(std::invalid_argument("Invalid path: " + std::string(path) + ", Path can't have duplicate '/'"));
+                throw(std::invalid_argument("Invalid path: " + std::string(path) + ", Path can't have duplicate '/'"));
             }
             emptyOnce = true;
             continue;

@@ -8,18 +8,12 @@
  * @copyright Copyright (c) 2024
  * 
  */
-#pragma once
+export module minihttp:headers;
 
-#include <minihttp/detail/str.hpp>
-#include <minihttp/defines.hpp>
-#include <initializer_list>
-#include <algorithm> // std::lexical_compare
-#include <cctype> // std::tolower
-#include <string>
-#include <vector>
-#include <map>
+import :str;
+import std;
 
-namespace minihttp {
+export namespace minihttp {
 
 /**
  * @brief Http Headers
@@ -166,9 +160,9 @@ public:
     /**
      * @brief Get the ContentLength of the Headers
      * 
-     * @return std::optional<size_t> 
+     * @return std::optional<std::size_t> 
      */
-    auto contentLength() const -> std::optional<size_t>;
+    auto contentLength() const -> std::optional<std::size_t>;
 
     auto operator =(const Headers &other) -> Headers & = default;
     auto operator =(Headers &&other) -> Headers & = default;
@@ -193,19 +187,20 @@ private:
     };
 
     std::multimap<std::string, std::string, CaseCompare> mValues;
+friend struct std::formatter<Headers>;
 };
 
-inline Headers::Headers(std::initializer_list<std::pair<std::string_view, std::string_view> > headers) : 
+Headers::Headers(std::initializer_list<std::pair<std::string_view, std::string_view> > headers) : 
     mValues(headers.begin(), headers.end()) 
 {
 
 }
 
-inline auto Headers::contains(std::string_view key) const -> bool {
+auto Headers::contains(std::string_view key) const -> bool {
     return mValues.contains(key);
 }
 
-inline auto Headers::value(std::string_view key) const -> std::string_view {
+auto Headers::value(std::string_view key) const -> std::string_view {
     auto iter = mValues.find(key);
     if (iter == mValues.end()) {
         return std::string_view();
@@ -213,7 +208,7 @@ inline auto Headers::value(std::string_view key) const -> std::string_view {
     return iter->second;
 }
 
-inline auto Headers::values(std::string_view key) const -> std::vector<std::string_view> {
+auto Headers::values(std::string_view key) const -> std::vector<std::string_view> {
     std::vector<std::string_view> ret;
     auto [begin, end] = mValues.equal_range(key);
     for (auto i = begin; i != end; ++i) {
@@ -222,16 +217,16 @@ inline auto Headers::values(std::string_view key) const -> std::vector<std::stri
     return ret;
 }
 
-inline auto Headers::append(std::string_view key, std::string_view value) -> void {
+auto Headers::append(std::string_view key, std::string_view value) -> void {
     mValues.emplace(key, value);
 }
 
-inline auto Headers::remove(std::string_view key) -> void {
+auto Headers::remove(std::string_view key) -> void {
     auto range = mValues.equal_range(key);
     mValues.erase(range.first, range.second);
 }
 
-inline auto Headers::stringOf(WellKnownHeader header) -> std::string_view {
+auto Headers::stringOf(WellKnownHeader header) -> std::string_view {
     using namespace std::literals;
     switch (header) {
         case UserAgent: return "User-Agent"sv;
@@ -253,52 +248,68 @@ inline auto Headers::stringOf(WellKnownHeader header) -> std::string_view {
     }
 }
 
-inline auto Headers::contains(WellKnownHeader header) const -> bool {
+auto Headers::contains(WellKnownHeader header) const -> bool {
     return contains(stringOf(header));
 }
 
-inline auto Headers::value(WellKnownHeader header) const -> std::string_view {
+auto Headers::value(WellKnownHeader header) const -> std::string_view {
     return value(stringOf(header));
 }
 
-inline auto Headers::values(WellKnownHeader header) const -> std::vector<std::string_view> {
+auto Headers::values(WellKnownHeader header) const -> std::vector<std::string_view> {
     return values(stringOf(header));
 }
 
-inline auto Headers::append(WellKnownHeader header, std::string_view value) -> void {
+auto Headers::append(WellKnownHeader header, std::string_view value) -> void {
     return append(stringOf(header), value);
 }
 
-inline auto Headers::remove(WellKnownHeader header) -> void {
+auto Headers::remove(WellKnownHeader header) -> void {
     return remove(stringOf(header));
 }
 
-inline auto Headers::begin() const {
+auto Headers::begin() const {
     return mValues.begin();
 }
 
-inline auto Headers::end() const {
+auto Headers::end() const {
     return mValues.end();
 }
 
-inline auto Headers::empty() const -> bool {
+auto Headers::empty() const -> bool {
     return mValues.empty();
 }
 
-inline auto Headers::clear() -> void {
+auto Headers::clear() -> void {
     return mValues.clear();
 }
 
-inline auto Headers::contentLength() const -> std::optional<size_t> {
+auto Headers::contentLength() const -> std::optional<std::size_t> {
     auto v = value(ContentLength);
     if (v.empty()) {
         return std::nullopt;
     }
-    return detail::parseInt<size_t>(v);
+    return detail::parseInt<std::size_t>(v);
 }
 
-inline auto toString(Headers::WellKnownHeader header) -> std::string_view {
+auto toString(Headers::WellKnownHeader header) -> std::string_view {
     return Headers::stringOf(header);
 }
 
 } // namespace minihttp
+
+// Formatter
+template <>
+struct std::formatter<minihttp::Headers::WellKnownHeader> : std::formatter<std::string_view> {
+    auto format(const minihttp::Headers::WellKnownHeader &header, auto &ctxt) const {
+        return std::formatter<std::string_view>::format(toString(header), ctxt);
+    }
+};
+
+
+template <>
+struct std::formatter<minihttp::Headers> : std::formatter<std::multimap<std::string, std::string, minihttp::Headers::CaseCompare> > {
+    auto format(const minihttp::Headers &headers, auto &ctxt) const {
+        return std::formatter<std::multimap<std::string, std::string, minihttp::Headers::CaseCompare> >::format(headers.mValues, ctxt);
+    }
+};

@@ -1,9 +1,8 @@
-#pragma once
-#include <stdexcept>
-#include <optional>
-#include <string>
+export module minihttp:method;
 
-namespace minihttp {
+import std;
+
+export namespace minihttp {
     
 enum class Method {
     Get,
@@ -40,3 +39,10 @@ constexpr auto stringToMethod(std::string_view str) -> std::optional<Method> {
 }
 
 } // namespace minihttp
+
+template <>
+struct std::formatter<minihttp::Method> : std::formatter<std::string_view> {
+    auto format(const minihttp::Method& method, auto &ctxt) const -> auto {
+        return formatter<std::string_view>::format(toString(method), ctxt);
+    }
+};

@@ -1,17 +1,8 @@
-#pragma once
+export module minihttp:url;
 
-#include <minihttp/detail/str.hpp>
-#include <minihttp/defines.hpp>
-#include <charconv>
-#include <optional>
-#include <cassert>
-#include <cstdint>
-#include <vector>
-#include <ranges>
-#include <cctype>
-#include <string>
+import std;
 
-namespace minihttp {
+export namespace minihttp {
 
 /**
  * @brief Wrapper of url string like https://google.com/xxxx, interface like QUrl
@@ -135,16 +126,16 @@ public:
     /**
      * @brief Get the port of the url
      *
-     * @return std::optional<uint16_t> (nullopt if not set)
+     * @return std::optional<std::uint16_t> (nullopt if not set)
      */
-    auto port() const -> std::optional<uint16_t>;
+    auto port() const -> std::optional<std::uint16_t>;
 
     /**
      * @brief Get the effective port, 80 for http and 443 for https
      *
-     * @return std::optional<uint16_t> (nullopt if unknown)
+     * @return std::optional<std::uint16_t> (nullopt if unknown)
      */
-    auto effectivePort() const -> std::optional<uint16_t>;
+    auto effectivePort() const -> std::optional<std::uint16_t>;
 
     /**
      * @brief Get the request target used by HTTP request line
@@ -201,7 +192,7 @@ public:
      *
      * @param port
      */
-    auto setPort(std::optional<uint16_t> port) -> void;
+    auto setPort(std::optional<std::uint16_t> port) -> void;
 
     /**
      * @brief Set the Fragment object, must be url-encoded(percent encoding) string.
@@ -259,7 +250,7 @@ private:
 
     std::string mScheme;           //< The scheme of the url
     std::string mHost;             //< The host of the url
-    std::optional<uint16_t> mPort; //< The port of the url
+    std::optional<std::uint16_t> mPort; //< The port of the url
     std::string mPath;             //< The path of the url, encoded
     std::string mQuery;            //< The query of the url, encoded
     std::string mFragment;         //< The fragment of the url, encoded
@@ -270,3 +261,11 @@ private:
 };
 
 } // namespace minihttp
+
+// Formatter
+template <>
+struct std::formatter<minihttp::Url> : std::formatter<std::string> {
+    auto format(const minihttp::Url &url, auto &ctxt) const {
+        return std::formatter<std::string>::format(url.toString(), ctxt);
+    }
+};

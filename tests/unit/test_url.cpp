@@ -1,7 +1,9 @@
-#include <minihttp/url.hpp>
+module;
+
 #include <gtest/gtest.h>
 
-using minihttp::Url;
+module minihttp;
+using namespace minihttp;
 
 TEST(UrlTest, ParseAbsoluteUrl) {
     Url url("https://example.com:443/a/b?q=1");
@@ -180,9 +182,4 @@ TEST(UrlTest, SetterRefreshesValidity) {
 
     url.setPath("/good%20path");
     EXPECT_TRUE(url.isValid());
-}
-
-int main(int argc, char **argv) {
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

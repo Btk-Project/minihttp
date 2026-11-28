@@ -1,4 +1,11 @@
-#include <minihttp/url.hpp>
+module;
+
+#include <cassert>
+
+module minihttp;
+
+import :str;
+import std;
 
 namespace minihttp {
     
@@ -46,11 +53,11 @@ auto Url::host() const -> std::string_view {
     return mHost;
 }
 
-auto Url::port() const -> std::optional<uint16_t> {
+auto Url::port() const -> std::optional<std::uint16_t> {
     return mPort;
 }
 
-auto Url::effectivePort() const -> std::optional<uint16_t> {
+auto Url::effectivePort() const -> std::optional<std::uint16_t> {
     if (mPort) {
         return mPort;
     }
@@ -258,7 +265,7 @@ auto Url::setHost(std::string_view host) -> void {
     mValid = checkValid();
 }
 
-auto Url::setPort(std::optional<uint16_t> port) -> void {
+auto Url::setPort(std::optional<std::uint16_t> port) -> void {
     mPort = port;
 }
 
@@ -387,7 +394,7 @@ auto Url::parseAuthority(std::string_view authority) -> bool {
 
     mHost = detail::toLower(host);
     if (!port.empty()) {
-        mPort = detail::parseInt<uint16_t>(port);
+        mPort = detail::parseInt<std::uint16_t>(port);
         if (!mPort) {
             return false;
         }
@@ -431,7 +438,7 @@ auto Url::checkValid() const -> bool {
                     return false;
                 }
                 std::string_view num {it + 1, it + 2};
-                if (!detail::parseInt<uint8_t>(num, 16)) {
+                if (!detail::parseInt<std::uint8_t>(num, 16)) {
                     return false;
                 }
                 it += 3;
@@ -471,7 +478,7 @@ auto Url::encodeComponent(std::string_view str) -> std::string {
             continue;
         }
         char buf[2] {};
-        auto [ptr, ec] = std::to_chars(buf, buf + 2, std::bit_cast<uint8_t>(ch), 16);
+        auto [ptr, ec] = std::to_chars(buf, buf + 2, std::bit_cast<std::uint8_t>(ch), 16);
         assert(ec == std::errc {});
         if (ptr == buf + 1) { // Only one digit, prepend a 0
             buf[1] = std::toupper(buf[0]);
@@ -501,7 +508,7 @@ auto Url::decodeComponent(std::string_view str) -> std::optional<std::string> {
         if (std::distance(it, str.end()) < 2) {
             return std::nullopt;
         }
-        auto ch = detail::parseInt<uint8_t>(std::string_view {it, it + 2}, 16);
+        auto ch = detail::parseInt<std::uint8_t>(std::string_view{it, it + 2}, 16);
         if (!ch) {
             return std::nullopt;
         }

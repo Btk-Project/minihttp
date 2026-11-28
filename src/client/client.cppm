@@ -1,12 +1,15 @@
-#pragma once
+export module minihttp:client;
 
-#include <minihttp/client/response.hpp>
-#include <minihttp/client/request.hpp>
-#include <minihttp/defines.hpp>
-#include <minihttp/url.hpp>
-#include <memory>
+import :response;
+import :request;
+import :prelude;
+import :method;
+import :url;
 
-namespace minihttp::client {
+import ilias;
+import std;
+
+export namespace minihttp::client {
 
 /**
  * @brief Http client, manage the connection pool, it is refcounted
@@ -69,9 +72,5 @@ public:
 private:
     std::shared_ptr<Impl> d;
 };
-
-inline auto Request::send(this Request self, Client &client) -> IoTask<Response> {
-    return client.send(std::move(self));
-}
 
 } // namespace minihttp::client

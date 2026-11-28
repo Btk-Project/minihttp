@@ -1,17 +1,19 @@
-#include <minihttp/url_stream.hpp>
-#include <minihttp/client.hpp>
-#include <minihttp/log.hpp>
-#include <minihttp/h1.hpp>
-#include <ilias/sync.hpp>
-#include <ilias/tls.hpp>
-#include <ilias/net.hpp>
-#include <deque>
-#include <map>
+module;
 
 #if __has_include(<zlib.h>)
     #define MINIHTTP_ZLIB
     #include <zlib.h>
 #endif
+
+#include <ilias/macros.hpp>
+#include "log.hpp"
+
+module minihttp;
+
+import :url_stream;
+
+import ilias;
+import std;
 
 namespace minihttp::client {
 namespace {

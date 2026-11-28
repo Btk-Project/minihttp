@@ -1,12 +1,13 @@
-#pragma once
+export module minihttp:request;
 
-#include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/method.hpp>
-#include <minihttp/url.hpp>
-#include <ilias/io.hpp>
+import :prelude;
+import :headers;
+import :method;
+import :url;
 
-namespace minihttp::client {
+import std;
+
+export namespace minihttp::client {
 
 // Forward declaration
 class Client;

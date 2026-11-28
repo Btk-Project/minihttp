@@ -1,8 +1,6 @@
-#pragma once
+export module minihttp:functional;
 
-#include <type_traits>
-#include <functional>
-#include <tuple>
+import std;
 
 namespace minihttp {
 namespace detail {

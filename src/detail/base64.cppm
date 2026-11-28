@@ -1,13 +1,10 @@
-#pragma once
+module;
 
-#include <cstddef>
-#include <cstdint>
 #include <cassert>
-#include <string>
-#include <vector>
-#include <array>
-#include <span>
-#include <bit>
+
+export module minihttp:base64;
+
+import std;
 
 namespace minihttp::base64 {
 
@@ -15,15 +12,15 @@ namespace minihttp::base64 {
  * @brief The chars table for base64 encoding
  * 
  */
-inline constexpr auto chars = std::string_view {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
+constexpr auto chars = std::string_view{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
 
 /**
  * @brief The chars table for base64 decoding
  * 
  */
-inline constexpr auto invchars = []() consteval {
-    auto ret = std::array<std::byte, 256> {};
-    ret.fill(std::byte {0xff});
+constexpr auto invchars = []() consteval {
+    std::array<std::byte, 256> ret{};
+    ret.fill(std::byte{0xff});
     for (size_t i = 0; i < chars.size(); ++i) {
         ret[chars[i]] = static_cast<std::byte>(i);
     }
@@ -33,9 +30,9 @@ inline constexpr auto invchars = []() consteval {
 }();
 
 template <typename T>
-inline constexpr auto failure(T n) noexcept -> T {
+constexpr auto failure(T n) noexcept -> T {
     if (std::is_constant_evaluated()) {
-        ::abort();
+        std::abort();
     }
     return n;
 }
@@ -46,7 +43,7 @@ inline constexpr auto failure(T n) noexcept -> T {
  * @param data The data to encode
  * @return size_t 
  */
-inline constexpr auto encodeLength(std::span<const std::byte> data) noexcept -> size_t {
+constexpr auto encodeLength(std::span<const std::byte> data) noexcept -> size_t {
     return (data.size() + 2) / 3 * 4;
 }
 
@@ -57,7 +54,7 @@ inline constexpr auto encodeLength(std::span<const std::byte> data) noexcept -> 
  * @param out The output buffer (must be at least encodeLength(in) bytes long)
  * @return size_t The length of the encoded data
  */
-inline constexpr auto encodeTo(std::span<const std::byte> in, std::span<char> out) noexcept -> size_t {
+constexpr auto encodeTo(std::span<const std::byte> in, std::span<char> out) noexcept -> size_t {
     if (out.size() < encodeLength(in)) {
         return failure(0);
     }
@@ -65,10 +62,10 @@ inline constexpr auto encodeTo(std::span<const std::byte> in, std::span<char> ou
     size_t outIdx = 0;
 
     for (; idx + 3 <= in.size(); idx += 3) {
-        uint32_t tmp = 
-            std::to_integer<uint32_t>(in[idx    ]) << 16 |
-            std::to_integer<uint32_t>(in[idx + 1]) <<  8 |
-            std::to_integer<uint32_t>(in[idx + 2]);
+        std::uint32_t tmp = 
+            std::to_integer<std::uint32_t>(in[idx    ]) << 16 |
+            std::to_integer<std::uint32_t>(in[idx + 1]) <<  8 |
+            std::to_integer<std::uint32_t>(in[idx + 2]);
         out[outIdx++] = chars[(tmp >> 18) & 0x3f];
         out[outIdx++] = chars[(tmp >> 12) & 0x3f];
         out[outIdx++] = chars[(tmp >> 6) & 0x3f];
@@ -76,10 +73,10 @@ inline constexpr auto encodeTo(std::span<const std::byte> in, std::span<char> ou
     }
 
     if (idx < in.size()) { // Padding =
-        uint32_t tmp = 0;
-        tmp = std::to_integer<uint32_t>(in[idx]) << 16;
+        std::uint32_t tmp = 0;
+        tmp = std::to_integer<std::uint32_t>(in[idx]) << 16;
         if (idx + 1 < in.size()) {
-            tmp |= std::to_integer<uint32_t>(in[idx + 1]) << 8;
+            tmp |= std::to_integer<std::uint32_t>(in[idx + 1]) << 8;
         }
 
         out[outIdx++] = chars[(tmp >> 18) & 0x3f];
@@ -104,7 +101,7 @@ inline constexpr auto encodeTo(std::span<const std::byte> in, std::span<char> ou
  * @return T 
  */
 template <typename T = std::string>
-inline constexpr auto encode(std::span<const std::byte> in) -> T {
+constexpr auto encode(std::span<const std::byte> in) -> T {
     T buf;
     buf.resize(encodeLength(in));
     size_t n = encodeTo(in, buf);
@@ -118,11 +115,11 @@ inline constexpr auto encode(std::span<const std::byte> in) -> T {
  * @param encoded The encoded string
  * @return size_t 
  */
-inline constexpr auto decodeLength(std::string_view encoded) noexcept -> size_t {
+constexpr auto decodeLength(std::string_view encoded) noexcept -> std::size_t {
     if (encoded.size() % 4 != 0) {
         return failure(0);
     }
-    size_t padding = 0;
+    std::size_t padding = 0;
     if (!encoded.empty()) {
         if (encoded.back() == '=') padding++;
         if (encoded.size() > 1 && encoded[encoded.size() - 2] == '=') padding++;
@@ -137,7 +134,7 @@ inline constexpr auto decodeLength(std::string_view encoded) noexcept -> size_t 
  * @param out 
  * @return size_t 
  */
-inline constexpr auto decodeTo(std::string_view in, std::span<std::byte> out) noexcept -> size_t {
+constexpr auto decodeTo(std::string_view in, std::span<std::byte> out) noexcept -> size_t {
     if (in.size() % 4 != 0) {
         return failure(0);
     }
@@ -149,10 +146,10 @@ inline constexpr auto decodeTo(std::string_view in, std::span<std::byte> out) no
 
     for (; idx + 4 <= in.size(); idx += 4) {
         // Check all chars are valid
-        auto a = invchars[std::bit_cast<uint8_t>(in[idx    ])];
-        auto b = invchars[std::bit_cast<uint8_t>(in[idx + 1])];
-        auto c = invchars[std::bit_cast<uint8_t>(in[idx + 2])];
-        auto d = invchars[std::bit_cast<uint8_t>(in[idx + 3])];
+        auto a = invchars[std::bit_cast<std::uint8_t>(in[idx    ])];
+        auto b = invchars[std::bit_cast<std::uint8_t>(in[idx + 1])];
+        auto c = invchars[std::bit_cast<std::uint8_t>(in[idx + 2])];
+        auto d = invchars[std::bit_cast<std::uint8_t>(in[idx + 3])];
 
         if (in[idx] == '=' || in[idx + 1] == '=') { // First two chars can't be padding
             return failure(0);
@@ -161,11 +158,11 @@ inline constexpr auto decodeTo(std::string_view in, std::span<std::byte> out) no
             return failure(0);
         }
 
-        uint32_t tmp =
-            std::to_integer<uint32_t>(a) << 18 |
-            std::to_integer<uint32_t>(b) << 12 |
-            std::to_integer<uint32_t>(c) << 6 |
-            std::to_integer<uint32_t>(d);
+        std::uint32_t tmp =
+            std::to_integer<std::uint32_t>(a) << 18 |
+            std::to_integer<std::uint32_t>(b) << 12 |
+            std::to_integer<std::uint32_t>(c) << 6 |
+            std::to_integer<std::uint32_t>(d);
 
         out[outIdx++] = std::byte((tmp >> 16) & 0xff);
         if (in[idx + 2] != '=') {
@@ -186,14 +183,14 @@ inline constexpr auto decodeTo(std::string_view in, std::span<std::byte> out) no
  * @return T 
  */
 template <typename T = std::vector<std::byte> >
-inline constexpr auto decode(std::string_view in) -> T {
+constexpr auto decode(std::string_view in) -> T {
     T buf;
-    size_t len = decodeLength(in);
+    std::size_t len = decodeLength(in);
     if (len == 0) { // Not valid base64 string
         return buf;
     }
     buf.resize(len);
-    size_t n = decodeTo(in, std::as_writable_bytes(std::span(buf)));
+    std::size_t n = decodeTo(in, std::as_writable_bytes(std::span(buf)));
     assert(n == len); // Impossible
     return buf;
 }
