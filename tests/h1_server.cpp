@@ -2,12 +2,12 @@
 #include <ilias/signal.hpp>
 #include <ilias/task.hpp>
 #include <ilias/net.hpp>
-#include <minihttp/h1.hpp>
+#include <minihttp/core/h1.hpp>
 #include <iostream>
 
 using namespace ilias::literals;
 
-auto handleConn(ilias::TcpClient tcpStream) -> ilias::IoTask<void> {
+auto handleConn(ilias::TcpStream tcpStream) -> ilias::IoTask<void> {
     auto conn = minihttp::Http1Connection{std::move(tcpStream)};
     auto method = minihttp::Method {};
     auto path = std::string {};

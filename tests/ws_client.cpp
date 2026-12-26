@@ -2,8 +2,8 @@
 #include <ilias/signal.hpp>
 #include <ilias/task.hpp>
 #include <ilias/io.hpp>
-#include <minihttp/url_stream.hpp>
-#include <minihttp/ws.hpp>
+#include <minihttp/core/url_stream.hpp>
+#include <minihttp/core/ws.hpp>
 #include <iostream>
 
 auto consoleInput(auto &ws) -> ilias::IoTask<void> {

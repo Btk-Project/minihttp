@@ -1,11 +1,10 @@
 #pragma once
 
+#include <minihttp/core/headers.hpp>
+#include <minihttp/core/method.hpp>
+#include <minihttp/core/status.hpp>
+#include <minihttp/core/error.hpp>
 #include <minihttp/detail/str.hpp>
-#include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/method.hpp>
-#include <minihttp/status.hpp>
-#include <minihttp/error.hpp>
 #include <ilias/sync/event.hpp>
 #include <ilias/io.hpp>
 #include <charconv>

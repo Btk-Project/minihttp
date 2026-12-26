@@ -1,4 +1,4 @@
-#include <minihttp/url.hpp>
+#include <minihttp/core/url.hpp>
 #include <gtest/gtest.h>
 
 using minihttp::Url;

@@ -6,9 +6,9 @@
 #include <ilias/defines.hpp>
 
 #if !defined(_MINIHTTP_SOURCE_)
-    #define MINIHTTP_API ILIAS_IMPORT
+    #define MINIHTTP_API ILIAS_DLL_IMPORT
 #else
-    #define MINIHTTP_API ILIAS_EXPORT
+    #define MINIHTTP_API ILIAS_DLL_EXPORT
 #endif // _MINIHTTP_SOURCE_
 
 #define MINIHTTP_THROW(...) \

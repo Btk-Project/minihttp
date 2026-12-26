@@ -1,4 +1,4 @@
-#include <minihttp/url_stream.hpp>
+#include <minihttp/core/url_stream.hpp>
 #include <ilias/platform.hpp>
 #include <iostream>
 

@@ -2,8 +2,8 @@
 
 #include <minihttp/detail/base64.hpp> // For handling the Sec-WebSocket-Key
 #include <minihttp/detail/sha1.hpp> 
-#include <minihttp/headers.hpp>
-#include <minihttp/h1.hpp>
+#include <minihttp/core/headers.hpp>
+#include <minihttp/core/h1.hpp>
 #include <ilias/sync/mutex.hpp>
 #include <ilias/net.hpp>
 #include <ilias/io.hpp>
@@ -326,7 +326,7 @@ private:
     using WebSocketRef = std::unique_ptr<WebSocket<T>, Deleter>;
 
     WebSocketRef  mWs = nullptr;
-    uint8_t       mType = WsMessageType::TextMessage; // Use uint8_t, because it may replace to Continuation and i don't want to expose Continuation in WsMessageType
+    uint8_t       mType = WsMessageType::Text; // Use uint8_t, because it may replace to Continuation and i don't want to expose Continuation in WsMessageType
 friend class WebSocket<T>;
 };
 

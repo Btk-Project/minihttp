@@ -2,8 +2,8 @@
 
 #include <minihttp/client/response.hpp>
 #include <minihttp/client/request.hpp>
+#include <minihttp/core/url.hpp>
 #include <minihttp/defines.hpp>
-#include <minihttp/url.hpp>
 #include <memory>
 
 namespace minihttp::client {

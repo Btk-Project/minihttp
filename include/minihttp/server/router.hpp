@@ -1,11 +1,11 @@
 #pragma once
 
+#include <minihttp/core/headers.hpp> // Headers
+#include <minihttp/core/status.hpp> // Status
+#include <minihttp/core/method.hpp> // Method
+#include <minihttp/core/url.hpp> // Url
+#include <minihttp/core/h1.hpp> // Http1Connection
 #include <minihttp/detail/fn.hpp> // FnLike, FnTraits
-#include <minihttp/headers.hpp> // Headers
-#include <minihttp/status.hpp> // Status
-#include <minihttp/method.hpp> // Method
-#include <minihttp/url.hpp> // Url
-#include <minihttp/h1.hpp> // Http1Connection
 #include <ilias/task.hpp> // TcpListener
 #include <ilias/net.hpp> // TcpListener
 #include <ilias/io.hpp> // Stream, StreamView
@@ -212,7 +212,7 @@ public:
     template <Handler Fn>
     auto route(Method method, std::string_view path, Fn handler) && -> Router;
 private:
-    using DynHandler = std::function<Task<Response> (Request)>;
+    using DynHandler = std::move_only_function<Task<Response> (Request)>;
 
     template <typename Tuple, size_t ...N>
     static auto parseRequest(Request &request, std::index_sequence<N...>);
@@ -232,7 +232,7 @@ private:
     };
 
     TrieNode mRoot; // The root of the trie (/)
-friend auto serve(ilias::TcpListener, Router) -> IoTask<void>;
+friend auto serve(IoGenerator<ilias::DynStream>, Router) -> IoTask<void>;
 };
 
 template <Handler Fn>
@@ -310,67 +310,6 @@ inline auto Router::parseRequestImpl(Request &request) -> IoTask<std::tuple<Args
     }
     catch (ilias::BadResultAccess<std::error_code> &e) { // Failed to parse the arguments
         co_return Err(e.error());
-    }
-}
-
-inline auto Router::handle(StreamView connStream) -> IoTask<void> {
-    auto defaultHandler = DynHandler { std::bind(&Router::onRequest404, this, std::placeholders::_1) };
-    auto conn = Http1Connection { connStream };
-    auto headers = Headers {};
-    auto method = Method {};
-    auto fullPath = std::string {};
-    while (true) {
-        auto stream = co_await conn.recvStream();
-        if (!stream) {
-            co_return Err(stream.error());
-        }
-        headers.clear();
-        fullPath.clear();
-        ILIAS_CO_TRYV(co_await stream->readRequest(method, fullPath, headers));
-
-#if !defined(NDEBUG)
-        ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
-#endif // NDEBUG
-
-        // Process the path if it has params
-        auto path = std::string_view { fullPath };
-        auto params = std::string_view {};
-        if (auto pos = path.find('?'); pos != std::string_view::npos) {
-            params = path.substr(pos + 1);
-            path = path.substr(0, pos);
-        }
-        else {
-        }
-
-        // Try find the handler
-        auto handler = findHandler(method, path);
-        if (!handler) {
-            handler = &defaultHandler;
-        }
-
-        // Invoke it
-        auto request = Request {
-            .method = method,
-            .path = path,
-            .params = params,
-            .headers = headers,
-            .content = BodyStream { *stream },
-        };
-        auto response = co_await (*handler)(request);
-        ILIAS_CO_TRYV(co_await stream->writeResponse(response.status, response.headers));
-        if (response.content) { // If the response has content
-            ilias_for_await(auto &chunk, response.content) { // Write all the content
-                if (!chunk) {
-                    co_return Err(chunk.error());
-                }
-                ILIAS_CO_TRYV(co_await stream->writeAll(chunk->data));
-                if (chunk->flush) {
-                    ILIAS_CO_TRYV(co_await stream->flush());
-                }
-            }
-        }
-        ILIAS_CO_TRYV(co_await stream->writeEnd());
-        ILIAS_CO_TRYV(co_await stream->flush());
     }
 }
 
@@ -456,30 +395,22 @@ inline auto Router::findHandler(Method method, std::string_view path) -> DynHand
  * @param router 
  * @return IoTask<void> 
  */
+extern auto serve(IoGenerator<ilias::DynStream> listener, Router router) -> IoTask<void>;
+
+/**
+ * @brief Begin serving the router
+ * 
+ * @param listener 
+ * @param router 
+ * @return IoTask<void> 
+ */
 inline auto serve(ilias::TcpListener listener, Router router) -> IoTask<void> {
-    co_return co_await ilias::TaskScope::enter([&](auto &scope) -> IoTask<void> {
+    auto gen = [](ilias::TcpListener listener) -> IoGenerator<ilias::DynStream> {
         while (true) {
-            auto res = co_await listener.accept();
-            if (!res) {
-                continue; // Discard the error or quit ?
-            }
-            auto [stream, endpoint] = std::move(*res);
-
-#if !defined(NDEBUG)
-            ::fprintf(stderr, "[minihttp] conn accept %s\n", endpoint.toString().c_str());
-#endif // NDEBUG
-
-            scope.spawn([](auto stream, auto router) -> Task<void> {
-                if (auto res = co_await router->handle(stream); !res) {
-#if !defined(NDEBUG)
-                    auto err = res.error();
-                    ::fprintf(stderr, "[minihttp] conn close by %s => %s\n", err.category().name(), err.message().c_str());
-#endif // NDEBUG
-                }
-            }(std::move(stream), &router));
+            co_yield co_await listener.accept(nullptr);
         }
-        co_return {};
-    });
+    }(std::move(listener));
+    return serve(std::move(gen), std::move(router));
 }
 
 // Impl the FromRequest concept

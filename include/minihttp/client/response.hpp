@@ -1,9 +1,9 @@
 #pragma once
 
+#include <minihttp/core/headers.hpp>
+#include <minihttp/core/status.hpp>
+#include <minihttp/core/url.hpp>
 #include <minihttp/defines.hpp>
-#include <minihttp/headers.hpp>
-#include <minihttp/status.hpp>
-#include <minihttp/url.hpp>
 #include <ilias/io.hpp>
 
 namespace minihttp::client {

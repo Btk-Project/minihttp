@@ -1,8 +1,8 @@
 #include <ilias/platform.hpp>
 #include <ilias/net.hpp>
 #include <ilias/io.hpp>
-#include <minihttp/url_stream.hpp>
-#include <minihttp/h1.hpp>
+#include <minihttp/core/url_stream.hpp>
+#include <minihttp/core/h1.hpp>
 #include <iostream>
 
 using namespace minihttp;

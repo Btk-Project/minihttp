@@ -1,7 +1,7 @@
 #pragma once
 
+#include <minihttp/core/url.hpp>
 #include <minihttp/defines.hpp>
-#include <minihttp/url.hpp>
 #include <ilias/net.hpp>
 #include <ilias/tls.hpp>
 #include <ilias/io.hpp>

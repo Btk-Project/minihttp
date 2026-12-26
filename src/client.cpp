@@ -1,7 +1,7 @@
-#include <minihttp/url_stream.hpp>
+#include <minihttp/core/url_stream.hpp>
+#include <minihttp/core/h1.hpp>
 #include <minihttp/client.hpp>
 #include <minihttp/log.hpp>
-#include <minihttp/h1.hpp>
 #include <ilias/sync.hpp>
 #include <ilias/tls.hpp>
 #include <ilias/net.hpp>

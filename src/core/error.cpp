@@ -1,4 +1,4 @@
-#include <minihttp/error.hpp>
+#include <minihttp/core/error.hpp>
 
 namespace minihttp {
 

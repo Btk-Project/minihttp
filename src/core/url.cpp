@@ -1,4 +1,4 @@
-#include <minihttp/url.hpp>
+#include <minihttp/core/url.hpp>
 
 namespace minihttp {
     
