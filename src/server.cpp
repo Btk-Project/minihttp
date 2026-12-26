@@ -1,4 +1,5 @@
 #include <minihttp/server.hpp>
+#include <minihttp/log.hpp>
 
 namespace minihttp {
     
@@ -11,10 +12,7 @@ auto server::serve(IoGenerator<ilias::DynStream> listener, Router router) -> IoT
 
             scope.spawn([](auto stream, auto router) -> Task<void> {
                 if (auto res = co_await router->handle(std::move(stream)); !res) {
-#if !defined(NDEBUG)
-                    auto err = res.error();
-                    ::fprintf(stderr, "[minihttp] conn close by %s => %s\n", err.category().name(), err.message().c_str());
-#endif // NDEBUG
+                    MINIHTTP_INFO("server::serve: conn closed by {} => {}", res.error().category().name(), res.error().message());
                 }
             }(std::move(*stream), &router));
         }
@@ -37,9 +35,7 @@ auto server::Router::handle(DynStream connStream) -> IoTask<void> {
         fullPath.clear();
         ILIAS_CO_TRYV(co_await stream->readRequest(method, fullPath, headers));
 
-#if !defined(NDEBUG)
-        ::fprintf(stderr, "[minihttp] %s: %s\n", toString(method).data(), fullPath.c_str());
-#endif // NDEBUG
+        MINIHTTP_INFO("server::Router: {} {}", toString(method), fullPath);
 
         // Process the path if it has params
         auto path = std::string_view { fullPath };

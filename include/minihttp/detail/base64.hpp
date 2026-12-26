@@ -2,14 +2,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cassert>
+#include <string_view>
 #include <string>
 #include <vector>
 #include <array>
 #include <span>
 #include <bit>
 
-namespace minihttp::base64 {
+namespace minihttp::detail::base64 {
 
 /**
  * @brief The chars table for base64 encoding
@@ -198,4 +200,4 @@ inline constexpr auto decode(std::string_view in) -> T {
     return buf;
 }
 
-} // namespace minihttp::base64
+} // namespace minihttp::detail::base64

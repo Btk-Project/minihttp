@@ -5,6 +5,8 @@
 #include <ilias/net.hpp>
 #include <ilias/tls.hpp>
 #include <ilias/io.hpp>
+#include <stdexcept>
+#include <cstdint>
 #include <variant>
 
 namespace minihttp {

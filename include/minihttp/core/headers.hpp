@@ -14,6 +14,8 @@
 #include <minihttp/defines.hpp>
 #include <initializer_list>
 #include <algorithm> // std::lexical_compare
+#include <optional>
+#include <string_view>
 #include <cctype> // std::tolower
 #include <string>
 #include <vector>

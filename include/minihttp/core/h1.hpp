@@ -7,6 +7,7 @@
 #include <minihttp/detail/str.hpp>
 #include <ilias/sync/event.hpp>
 #include <ilias/io.hpp>
+#include <algorithm>
 #include <charconv>
 #include <optional>
 #include <cassert>

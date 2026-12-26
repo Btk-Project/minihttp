@@ -4,13 +4,19 @@
 #include <minihttp/detail/sha1.hpp> 
 #include <minihttp/core/headers.hpp>
 #include <minihttp/core/h1.hpp>
+#include <minihttp/log.hpp>
 #include <ilias/sync/mutex.hpp>
 #include <ilias/net.hpp>
 #include <ilias/io.hpp>
+#include <algorithm>
+#include <cassert>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
+#include <array>
+#include <bit>
 
 namespace minihttp {
 
@@ -104,7 +110,7 @@ inline auto computeAcceptKey(std::string_view key) -> std::string {
     input.reserve(key.size() + 36);
     input.append(key);
     input.append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    return base64::encode(detail::sha1(input));
+    return detail::base64::encode(detail::sha1(input));
 }
 
 }; // namespace ws
@@ -403,9 +409,7 @@ auto WebSocket<T>::accept() -> IoTask<void> {
     mStream = conn.detach();
     mState = WsState::Open;
 
-#if !defined(NDEBUG)
-    ::fprintf(stderr, "[minihttp] ws accept '%s' done\n", path.c_str());
-#endif // NDEBUG
+    MINIHTTP_INFO("WebSocket::accept: '{}' done", path);
 
     co_return {};
 }
@@ -425,7 +429,7 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
     for (auto &b : bytes) {
         b = std::byte { static_cast<uint8_t>(dis(*mRandom)) };
     }
-    auto key = base64::encode(bytes);
+    auto key = detail::base64::encode(bytes);
     auto key2 = ws::computeAcceptKey(key);
 
     // Update headers
@@ -462,9 +466,7 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
     mStream = conn.detach();
     mState = WsState::Open;
 
-#if !defined(NDEBUG)
-    ::fprintf(stderr, "[minihttp] ws open '%s' done\n", std::string(path).c_str());
-#endif // NDEBUG
+    MINIHTTP_INFO("WebSocket::open: '{}' done", path);
 
     co_return {};
 }
@@ -636,9 +638,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
             maskKey.fill(std::byte {0});
         }
 
-#if !defined(NDEBUG)
-        ::fprintf(stderr, "[minihttp] ws read frame: fin=%d, opcode=%d, payloadLen=%zu\n", int(frame.fin), int(frame.opcode), payloadLen);
-#endif // NDEBUG
+        MINIHTTP_INFO("WebSocket::readFrameHeader: fin={}, opcode={}, payloadLen={}", int(frame.fin), int(frame.opcode), payloadLen);
         switch (frame.opcode) {
             case ws::Frame::Continuation:
             case ws::Frame::Text:
@@ -646,9 +646,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 
             // TODO: Optimize the read the payload ?, just process in the mStream's input buffer?
             case ws::Frame::Ping: {
-#if !defined(NDEBUG)
-                ::fprintf(stderr, "[minihttp] ws read ping frame\n");
-#endif // NDEBUG
+                MINIHTTP_INFO("WebSocket::readFrameHeader: read ping frame");
                 auto data = std::make_unique<std::byte[]>(payloadLen);
                 auto buf = std::span { data.get(), payloadLen };
                 ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, buf));
@@ -666,9 +664,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
                 continue;
             }
             case ws::Frame::Pong: {
-#if !defined(NDEBUG)
-                ::fprintf(stderr, "[minihttp] ws read pong frame\n");
-#endif // NDEBUG
+                MINIHTTP_INFO("WebSocket::readFrameHeader: read pong frame");
                 auto data = std::make_unique<std::byte[]>(payloadLen);
                 auto buf = std::span { data.get(), payloadLen };
                 ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, buf));
@@ -678,9 +674,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
             }
             case ws::Frame::Close: {
                 // Parse the close frame
-#if !defined(NDEBUG)
-                ::fprintf(stderr, "[minihttp] ws read close frame\n");
-#endif // NDEBUG
+                MINIHTTP_INFO("WebSocket::readFrameHeader: read close frame");
                 mCloseEvent.emplace();
                 if (payloadLen >= 2) {
                     auto data = std::make_unique<std::byte[]>(payloadLen);
@@ -787,9 +781,7 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
         }
     }
 
-#if !defined(NDEBUG)
-    ::fprintf(stderr, "[minihttp] ws write frame: fin=%d, opcode=%d, payloadLen=%zu\n", int(frame.fin), int(frame.opcode), buffer.size());
-#endif // NDEBUG
+    MINIHTTP_INFO("WebSocket::writeFrame: fin={}, opcode={}, payloadLen={}", int(frame.fin), int(frame.opcode), buffer.size());
     co_return {};
 }
 

@@ -11,9 +11,13 @@
 #include <ilias/io.hpp> // Stream, StreamView
 #include <unordered_map>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <ranges> // views::split
 #include <string>
+#include <tuple>
 #include <span>
+#include <map>
 
 namespace minihttp::server {
 namespace detail {

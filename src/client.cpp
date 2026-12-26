@@ -5,6 +5,7 @@
 #include <ilias/sync.hpp>
 #include <ilias/tls.hpp>
 #include <ilias/net.hpp>
+#include <format>
 #include <deque>
 #include <map>
 

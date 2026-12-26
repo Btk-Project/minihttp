@@ -4,7 +4,10 @@
 #include <charconv>
 #include <optional>
 #include <compare>
+#include <cstdint>
 #include <cstring>
+#include <cctype>
+#include <string_view>
 #include <string>
 #include <bit>
 
