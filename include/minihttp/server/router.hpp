@@ -29,6 +29,7 @@ struct StringHash {
 
 } // namespace detail
 
+using ilias::DynStream;
 using ilias::StreamView;
 using ilias::Stream;
 
@@ -223,7 +224,7 @@ private:
     auto findHandler(Method method, std::string_view path) -> DynHandler *;
     auto addHandler(Method method, std::string_view path, DynHandler handler) -> void;
     auto onRequest404(Request) -> Task<Response>;
-    auto handle(StreamView stream) -> IoTask<void>;
+    auto handle(DynStream stream) -> IoTask<void>;
 
     struct TrieNode {
         std::map<std::string, TrieNode, std::less<> > children;

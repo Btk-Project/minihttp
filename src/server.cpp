@@ -10,7 +10,7 @@ auto server::serve(IoGenerator<ilias::DynStream> listener, Router router) -> IoT
             }
 
             scope.spawn([](auto stream, auto router) -> Task<void> {
-                if (auto res = co_await router->handle(stream); !res) {
+                if (auto res = co_await router->handle(std::move(stream)); !res) {
 #if !defined(NDEBUG)
                     auto err = res.error();
                     ::fprintf(stderr, "[minihttp] conn close by %s => %s\n", err.category().name(), err.message().c_str());
@@ -22,9 +22,9 @@ auto server::serve(IoGenerator<ilias::DynStream> listener, Router router) -> IoT
     });
 }
 
-auto server::Router::handle(StreamView connStream) -> IoTask<void> {
+auto server::Router::handle(DynStream connStream) -> IoTask<void> {
     auto defaultHandler = DynHandler { std::bind(&Router::onRequest404, this, std::placeholders::_1) };
-    auto conn = Http1Connection { connStream };
+    auto conn = Http1Connection { ilias::BufStream {std::move(connStream)} };
     auto headers = Headers {};
     auto method = Method {};
     auto fullPath = std::string {};

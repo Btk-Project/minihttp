@@ -1,9 +1,9 @@
 #pragma once
 
-#include <ilias/io.hpp>
-#include <ilias/task.hpp>
-#include <ilias/buffer.hpp>
 #include <ilias/defines.hpp>
+#include <ilias/buffer.hpp>
+#include <ilias/task.hpp>
+#include <ilias/io.hpp>
 
 #if !defined(_MINIHTTP_SOURCE_)
     #define MINIHTTP_API ILIAS_DLL_IMPORT
@@ -24,8 +24,14 @@ namespace minihttp {
     using ilias::MutableBuffer;
     using ilias::Buffer;
     using ilias::StreamView;
+    using ilias::DynStream;
     using ilias::Stream;
     using ilias::Err;
+
+    template <typename T>
+    concept BufIo = ilias::BufReadable<T> && ilias::Writable<T>;
+
+    using DynBufIo = ilias::BufStream<ilias::DynStream>;
 
     template<class... Ts>
     struct Overloads : public Ts... { using Ts::operator()...; };

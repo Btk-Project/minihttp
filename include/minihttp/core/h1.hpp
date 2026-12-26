@@ -15,9 +15,7 @@
 
 namespace minihttp {
 
-using ilias::Stream;
-
-template <Stream T>
+template <BufIo T = DynBufIo>
 class Http1Stream;
 
 /**
@@ -25,11 +23,10 @@ class Http1Stream;
  * 
  * @tparam T 
  */
-template <Stream T>
+template <BufIo T = DynBufIo>
 class Http1Connection final {
 public:
-    explicit Http1Connection(ilias::BufStream<T> stream) : mStream(std::move(stream)) { mIdleEvent.set(); }
-    explicit Http1Connection(T stream) : Http1Connection(ilias::BufStream<T>(std::move(stream))) {}
+    explicit Http1Connection(T stream) : mStream(std::move(stream)) { mIdleEvent.set(); }
     Http1Connection(Http1Connection<T> &&) = delete;
     ~Http1Connection() = default;
 
@@ -67,7 +64,7 @@ public:
      * @return T& 
      */
     auto nextLayer() -> T & {
-        return mStream.nextLayer();
+        return mStream;
     }
 
     /**
@@ -80,20 +77,20 @@ public:
     }
 
     /**
-     * @brief Detach the buffered stream, (this stream may have data in buffer, so you should check it, before you detach the T from the BufStream)
+     * @brief Detach the underlying transport stream (preserving any buffered data)
      * 
-     * @return BufStream<T> 
+     * @return T 
      */
-    auto detach() -> ilias::BufStream<T> {
+    auto detach() -> T {
         return std::move(mStream);
     }
 private:
     auto newStream(bool server) -> IoTask<Http1Stream<T> >;
 
-    ilias::BufStream<T> mStream;
+    T mStream;
     ilias::Event mIdleEvent;
     bool mIsOpen = true; // False when connection is closed, no-more transaction
-template <Stream U>
+template <BufIo U>
 friend class Http1Stream;
 };
 
@@ -104,7 +101,7 @@ friend class Http1Stream;
  * 
  * @tparam T 
  */
-template <Stream T>
+template <BufIo T>
 class Http1Stream final : public ilias::StreamExt<Http1Stream<T> > {
 public:
     Http1Stream() = default;
@@ -137,7 +134,7 @@ public:
 private:
     explicit Http1Stream(Http1Connection<T> *con, bool server);
 
-    auto stream() -> ilias::BufStream<T> & { return mCon->mStream; }
+    auto stream() -> T & { return mCon->mStream; }
     auto readHeaders(Headers &header) -> IoTask<void>;
     auto writeHeaders(std::string line, const Headers &header) -> IoTask<void>;
     auto readChunkTrailers() -> IoTask<void>;
@@ -146,6 +143,7 @@ private:
 
     // State
     std::optional<Method> mMethod;
+    std::optional<Status> mStatus;
     bool mKeepAlive = false;
     bool mCloseRequested = false;
     bool mServer = false; // Did this stream is used for server (recv mode)
@@ -167,13 +165,13 @@ private:
         bool payload = false; // Did this transaction has payload?
         bool end = false; // Did we finished writing?
     } mWrite;
-template <Stream U>
+template <BufIo U>
 friend class Http1Connection;
 };
 
 
-// Implmentation
-template <Stream T>
+// MARK: Implmentation
+template <BufIo T>
 auto Http1Connection<T>::newStream(bool server) -> IoTask<Http1Stream<T> > {
     if (!mIdleEvent.isSet()) {
         co_return Err(IoError::WouldBlock);
@@ -184,15 +182,16 @@ auto Http1Connection<T>::newStream(bool server) -> IoTask<Http1Stream<T> > {
     co_return Http1Stream<T>{this, server};
 }
 
-template <Stream T>
+template <BufIo T>
 Http1Stream<T>::Http1Stream(Http1Connection<T> *con, bool server) : mCon(con), mServer(server) {
     mCon->mIdleEvent.clear(); // Not idle now
 }
 
-template <Stream T>
+template <BufIo T>
 Http1Stream<T>::Http1Stream(Http1Stream<T> &&other) : 
     mCon(other.mCon),
     mMethod(other.mMethod),
+    mStatus(other.mStatus),
     mKeepAlive(other.mKeepAlive),
     mCloseRequested(other.mCloseRequested),
     mServer(other.mServer),
@@ -202,7 +201,7 @@ Http1Stream<T>::Http1Stream(Http1Stream<T> &&other) :
     other.mCon = nullptr;
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::operator =(Http1Stream<T> &&other) -> Http1Stream<T> & {
     if (this == &other) {
         return *this;
@@ -210,6 +209,7 @@ auto Http1Stream<T>::operator =(Http1Stream<T> &&other) -> Http1Stream<T> & {
     close();
     mCon = other.mCon;
     mMethod = other.mMethod;
+    mStatus = other.mStatus;
     mKeepAlive = other.mKeepAlive;
     mCloseRequested = other.mCloseRequested;
     mServer = other.mServer;
@@ -220,7 +220,7 @@ auto Http1Stream<T>::operator =(Http1Stream<T> &&other) -> Http1Stream<T> & {
 }
 
 // Close
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::close() -> void {
     if (!mCon) {
         return;
@@ -236,7 +236,7 @@ auto Http1Stream<T>::close() -> void {
 }
 
 // Read
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
     if (mRead.eof || buffer.empty()) {
         co_return 0;
@@ -244,25 +244,20 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
     if (mRead.contentLength) { // Content-Length header
         auto len = *mRead.contentLength;
         auto min = std::min(len, buffer.size());
-        auto res = co_await stream().read(buffer.subspan(0, min));
-        if (res) {
-            *mRead.contentLength -= res.value();
-            if (*mRead.contentLength == 0) {
-                mRead.eof = true;
-            }
+        ILIAS_CO_TRY(auto n, co_await stream().read(buffer.subspan(0, min)));
+        *mRead.contentLength -= n;
+        if (*mRead.contentLength == 0) {
+            mRead.eof = true;
         }
-        co_return res;
+        co_return n;
     }
     if (mRead.chunked) { // Chunked encoding
         size_t readed = 0;
         while (!buffer.empty()) {
             if (!mRead.chunkedSize) { // We need to read the chunk size
-                auto line = co_await stream().getline("\r\n");
-                if (!line) {
-                    co_return Err(line.error());
-                }
+                ILIAS_CO_TRY(auto line, co_await ilias::io::getline(stream(), "\r\n"));
                 size_t size = 0;
-                std::string_view chunk{*line};
+                std::string_view chunk{line};
                 // RFC 9112 7.1.1: chunk-size can be followed by chunk extensions.
                 // We do not expose extensions, so ignore them before parsing the size.
                 if (auto pos = chunk.find(';'); pos != std::string_view::npos) {
@@ -278,20 +273,15 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
             // Read some data
             auto min = std::min(mRead.chunkLeft, buffer.size());
             if (min != 0) { // Have the space to read
-                auto res = co_await stream().read(buffer.subspan(0, min));
-                if (!res) {
-                    co_return Err(res.error());
-                }
+                ILIAS_CO_TRY(auto n, co_await stream().read(buffer.subspan(0, min)));
                 // Do the advance
-                mRead.chunkLeft -= *res;
-                readed += *res;
-                buffer = buffer.subspan(*res);
+                mRead.chunkLeft -= n;
+                readed += n;
+                buffer = buffer.subspan(n);
             }
             if (mRead.chunkLeft == 0) { // Finished reading the chunk, skip the delimiter
                 std::array<std::byte, 2> delim {};
-                if (auto res = co_await stream().readAll(delim); !res) {
-                    co_return Err(res.error());
-                }
+                ILIAS_CO_TRYV(co_await ilias::io::readAll(stream(), delim));
                 if (delim != std::to_array({std::byte{'\r'}, std::byte{'\n'}})) {
                     co_return Err(HttpError::BadChunkFormat);
                 }
@@ -306,27 +296,24 @@ auto Http1Stream<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
         co_return readed;
     }
     if (!mKeepAlive) { // Legacy, read until EOF
-        auto res = co_await stream().read(buffer);
-        if (res == 0) {
+        ILIAS_CO_TRY(auto n, co_await stream().read(buffer));
+        if (n == 0) {
             mRead.eof = true;
         }
-        co_return res;
+        co_return n;
     }
     co_return Err(HttpError::BadState);
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &header) -> IoTask<void> {
     // GET / HTTP/1.1\r\n
     // K:V\r\n
     // \r\n
-    auto line = co_await stream().getline("\r\n");
-    if (!line) {
-        co_return Err(line.error());
-    }
+    ILIAS_CO_TRY(auto line, co_await ilias::io::getline(stream(), "\r\n"));
     // Split by space
     {
-        std::string_view view(*line);
+        std::string_view view(line);
         std::string_view m, p, v; // Method, path, version
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
@@ -358,9 +345,7 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
         path.assign(p);
     }
     // Headers left
-    if (auto res = co_await readHeaders(header); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await readHeaders(header));
     // Check if this request has body?
     if (!mRead.contentLength && !mRead.chunked) {
         mRead.eof = true;
@@ -368,7 +353,7 @@ auto Http1Stream<T>::readRequest(Method &method, std::string &path, Headers &hea
     co_return {};
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<void> {
     // HTTP/1.1 200 OK\r\n
     // K:V\r\n
@@ -376,13 +361,10 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
     if (!mWrite.end) { // The request must be send, otherwise we can't read the response
         co_return Err(HttpError::BadState);
     }
-    auto line = co_await stream().getline("\r\n");
-    if (!line) {
-        co_return Err(line.error());
-    }
+    ILIAS_CO_TRY(auto line, co_await ilias::io::getline(stream(), "\r\n"));
     // Split by space
     {
-        std::string_view view{*line};
+        std::string_view view{line};
         std::string_view v, s, r; // Version, status, reason
         auto pos = view.find(' ');
         if (pos == std::string_view::npos) {
@@ -414,9 +396,7 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
         status = static_cast<Status>(statusCode);
     }
     // Headers left
-    if (auto res = co_await readHeaders(header); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await readHeaders(header));
     // Check if this response has body?
     if (mMethod == Method::Head) {
         mRead.eof = true;
@@ -428,16 +408,14 @@ auto Http1Stream<T>::readResponse(Status &status, Headers &header) -> IoTask<voi
 }
 
 // Write
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
     using namespace ilias::literals; // _bin
     if (buffer.empty()) {
         co_return 0;
     }
     if (!mWrite.headerEnd) {
-        if (auto res = co_await stream().writeAll("Transfer-Encoding: chunked\r\n\r\n"_bin); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), "Transfer-Encoding: chunked\r\n\r\n"_bin));
         mWrite.chunked = true;
         mWrite.headerEnd = true;
     }
@@ -447,12 +425,9 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
         if (left == 0) {
             co_return Err(HttpError::BadState);
         }
-        auto res = co_await stream().writeAll(buffer.subspan(0, left));
-        if (!res) {
-            co_return Err(res.error());
-        }
-        *mWrite.contentLength -= *res;
-        co_return *res;
+        ILIAS_CO_TRY(auto n, co_await ilias::io::writeAll(stream(), buffer.subspan(0, left)));
+        *mWrite.contentLength -= n;
+        co_return n;
     }
     else { // Chunked mode, hex\r\n\buffer\r\n
         char buf[18] {0}; // uint64_t to hex, max 16 chars + "\r\n"
@@ -462,38 +437,33 @@ auto Http1Stream<T>::write(Buffer buffer) -> IoTask<size_t> {
         }
         *(end++) = '\r';
         *(end++) = '\n';
-        if (auto res = co_await stream().writeAll(ilias::makeBuffer(buf, end - buf)); !res) {
-            co_return Err(res.error());   
-        }
-        if (auto res = co_await stream().writeAll(buffer); !res) {
-            co_return Err(res.error());
-        }
-        if (auto res = co_await stream().writeAll("\r\n"_bin); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), ilias::makeBuffer(buf, end - buf)));
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), buffer));
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), "\r\n"_bin));
         co_return buffer.size(); // All bytes are written
     }
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::writeEnd() -> IoTask<void> {
     using namespace ilias::literals; // _bin
     if (!mWrite.headerEnd) {
         auto buffer = "\r\n"_bin;
         if (mServer) { // If we are server
-            if (mMethod != Method::Head) { // Check this method can have body and then mark it as empty
+            bool noBody = (mMethod == Method::Head) ||
+                          (mStatus && (toKind(*mStatus) == StatusKind::Informational ||
+                                       *mStatus == Status::NoContent ||
+                                       *mStatus == Status::NotModified));
+            if (!noBody) { // Check this response can have body and then mark it as empty
                 buffer = "Content-Length: 0\r\n\r\n"_bin; // No body
             }
         }
-        if (auto res = co_await stream().writeAll(buffer); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), buffer));
+        mWrite.headerEnd = true;
     }
     if (mWrite.chunked) {
         // Write the final chunk
-        if (auto res = co_await stream().writeAll("0\r\n\r\n"_bin); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), "0\r\n\r\n"_bin));
     }
     if (mWrite.contentLength && *mWrite.contentLength != 0) {
         co_return Err(HttpError::BadState);
@@ -502,7 +472,7 @@ auto Http1Stream<T>::writeEnd() -> IoTask<void> {
     co_return {};
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::writeRequest(Method method, std::string_view path, const Headers &header) -> IoTask<void> {
     // Method path HTTP/1.1\r\n
     // K:V\r\n
@@ -517,10 +487,11 @@ auto Http1Stream<T>::writeRequest(Method method, std::string_view path, const He
     co_return co_await writeHeaders(std::move(line), header);
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::writeResponse(Status status, const Headers &header) -> IoTask<void> {
     // HTTP/1.1 Status Reaosn\r\n
     // K:V\r\n
+    mStatus = status;
     std::string line;
     line += "HTTP/1.1 ";
     line += std::to_string(int(status));
@@ -530,25 +501,23 @@ auto Http1Stream<T>::writeResponse(Status status, const Headers &header) -> IoTa
     co_return co_await writeHeaders(std::move(line), header);
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::flush() -> IoTask<void> {
     return stream().flush();
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::shutdown() -> IoTask<void> {
     co_return {}; // nothing to do now
 }
 
 // Internal
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
     std::string line;
     while (true) {
         line.clear();
-        if (auto res = co_await stream().readline(line, "\r\n"); !res) {
-            co_return Err(res.error());
-        }
+        ILIAS_CO_TRYV(co_await ilias::io::readline(stream(), line, "\r\n"));
         auto view = std::string_view(line);
         if (view.empty()) {
             co_return Err(IoError::UnexpectedEOF);
@@ -589,7 +558,7 @@ auto Http1Stream<T>::readHeaders(Headers &header) -> IoTask<void> {
     co_return {};
 }
 
-template <Stream T>
+template <BufIo T>
 auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> IoTask<void> {
     // Add the final \r\n in writeEnd() if needed
     for (auto &[key, val] : header) {
@@ -623,9 +592,7 @@ auto Http1Stream<T>::writeHeaders(std::string line, const Headers &header) -> Io
         mWrite.headerEnd = true;
         line += "\r\n";
     }
-    if (auto res = co_await stream().writeAll(ilias::makeBuffer(line)); !res) {
-        co_return Err(res.error());
-    }
+    ILIAS_CO_TRYV(co_await ilias::io::writeAll(stream(), ilias::makeBuffer(line)));
     co_return {};
 }
 

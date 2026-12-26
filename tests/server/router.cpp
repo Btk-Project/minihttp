@@ -56,9 +56,12 @@ void ilias_main() {
     auto setter = [](ilias::SocketView socket) {
         return socket.setOption(ilias::sockopt::ReuseAddress(true));
     };
-    auto listener = (co_await ilias::TcpListener::bind("127.0.0.1:25565", SOMAXCONN, setter)).value();
+    auto listener = co_await ilias::TcpBuilder{AF_INET}
+        .option(ilias::sockopt::ReuseAddress{true})
+        .bind("127.0.0.1:25565");
+    
     auto [res, stop] = co_await ilias::whenAny(
-        serve(std::move(listener), std::move(router)),
+        serve(std::move(listener.value()), std::move(router)),
         ilias::signal::ctrlC()
     );
     if (res && !res->has_value()) {

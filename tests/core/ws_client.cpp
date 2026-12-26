@@ -60,10 +60,12 @@ auto wsTest() -> ilias::IoTask<void> {
     auto tlsContext = ilias::TlsContext {};
 
     // Prepare
-    auto ws = minihttp::WebSocket { 
-        minihttp::UrlStream { tlsContext, "wss://echo.websocket.org" }
+    minihttp::WebSocket ws { 
+        ilias::BufStream {
+            minihttp::UrlStream { tlsContext, "wss://echo.websocket.org" }
+        }
     };
-    auto headers = minihttp::Headers {
+    minihttp::Headers headers {
         { "Host", "echo.websocket.org" }  
     };
     ILIAS_CO_TRYV(co_await ws.open("/", headers));

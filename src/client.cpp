@@ -16,8 +16,8 @@
 namespace minihttp::client {
 namespace {
 
-using HttpStream        = Http1Stream<UrlStream>;
-using HttpConnection    = Http1Connection<UrlStream>;
+using HttpStream        = Http1Stream<ilias::BufStream<UrlStream> >;
+using HttpConnection    = Http1Connection<ilias::BufStream<UrlStream> >;
 using HttpConnectionPtr = std::unique_ptr<HttpConnection>;
 
 struct Target {
@@ -340,7 +340,7 @@ auto Client::Impl::open(const Url &url) -> IoTask<std::pair<HttpConnectionPtr, s
             ILIAS_CO_TRYV(co_await stream.connect());
 
             // Success
-            auto conn = std::make_unique<HttpConnection>(std::move(stream));
+            auto conn = std::make_unique<HttpConnection>(ilias::BufStream {std::move(stream)});
             guard.release();
             MINIHTTP_INFO("Pool[{}]::open {} / {} idles now", target.toString(), pool->idles.size(), pool->connectionsCount);
             co_return std::pair {std::move(conn), pool};

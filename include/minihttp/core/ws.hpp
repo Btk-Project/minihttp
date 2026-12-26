@@ -98,10 +98,16 @@ inline auto applyMask(MutableBuffer buffer, const MaskKey &maskKey, size_t offse
     }
 }
 
-}; // namespace ws
+// Compute RFC 6455 Sec-WebSocket-Accept from Sec-WebSocket-Key
+inline auto computeAcceptKey(std::string_view key) -> std::string {
+    std::string input;
+    input.reserve(key.size() + 36);
+    input.append(key);
+    input.append("258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    return base64::encode(detail::sha1(input));
+}
 
-// Import concept
-using ilias::Stream;
+}; // namespace ws
 
 // Import type
 using WsMessageType = ws::MessageType;
@@ -109,27 +115,25 @@ using WsCloseEvent = ws::CloseEvent;
 using WsCloseCode = ws::CloseCode;
 using WsState = ws::State;
 
-template <Stream T>
+template <BufIo T = DynBufIo>
 class WsMessageReader;
 
-template <Stream T>
+template <BufIo T = DynBufIo>
 class WsMessageWriter;
 
 /**
  * @brief The websocket class
  * 
- * @tparam T The underlying stream
+ * @tparam T The underlying transport stream
  */
-template <Stream T>
+template <BufIo T = DynBufIo>
 class WebSocket {
 public:
-    explicit WebSocket(ilias::BufStream<T> stream) : mStream(std::move(stream)) {}
-    explicit WebSocket(T stream) : WebSocket(ilias::BufStream<T>(std::move(stream))) {}
+    explicit WebSocket(T stream) : mStream(std::move(stream)) {}
     WebSocket(const WebSocket &) = delete;
     WebSocket(WebSocket &&) = default;
     WebSocket() = default;
 
-    // TODO Accept
     /**
      * @brief Server side accept the stream
      * 
@@ -211,16 +215,48 @@ public:
     auto flush() -> IoTask<void>;
     // Writing End
 
+    /**
+     * @brief Get the underlying transport stream
+     * 
+     * @return T&
+     */
+    auto nextLayer() -> T & { return mStream; }
+
+    /**
+     * @brief Detach the underlying transport stream
+     * 
+     * @return T
+     */
+    auto detach() -> T { return std::move(mStream); }
+
     // Operators
     auto operator =(const WebSocket &) -> WebSocket & = delete;
     auto operator =(WebSocket &&other) -> WebSocket & = default;
 
     explicit operator bool() const noexcept { return bool(mStream); }
+
+    /**
+     * @brief Create an already-upgraded WebSocket from a transport stream (e.g. after server HTTP 101 handshake)
+     * 
+     * @param stream The upgraded transport stream
+     * @param isClient Whether this endpoint acts as client (masked outgoing frames)
+     * @return WebSocket<T>
+     */
+    static auto fromUpgraded(T stream, bool isClient = false) -> WebSocket<T> {
+        WebSocket<T> ws { std::move(stream) };
+        ws.mWriteMutex = std::make_unique<ilias::Mutex>();
+        ws.mIsClient = isClient;
+        if (isClient) {
+            ws.mRandom = std::make_unique<std::mt19937>(std::random_device {}());
+        }
+        ws.mState = WsState::Open;
+        return ws;
+    }
 private:
     auto writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void>;
     auto readFrameHeader(ws::Frame &frame, ws::MaskKey &key, size_t &payloadLen) -> IoTask<void>;
 
-    ilias::BufStream<T>           mStream;
+    T                             mStream;
     std::unique_ptr<std::mt19937> mRandom; // For generating the Sec-WebSocket-Key & mask
     std::unique_ptr<ilias::Mutex> mWriteMutex; // For protecting the write
     std::optional<WsCloseEvent>   mCloseEvent; // The close event
@@ -237,7 +273,7 @@ friend class WsMessageWriter<T>;
  * 
  * @tparam T 
  */
-template <Stream T>
+template <BufIo T>
 class WsMessageReader final : public ilias::ReadableExt<WsMessageReader<T> > { // Adding extra read method from ilias
 public:
     WsMessageReader(const WebSocket<T> &ws) = delete;
@@ -288,7 +324,7 @@ friend class WebSocket<T>;
  * 
  * @tparam T 
  */
-template <Stream T>
+template <BufIo T>
 class WsMessageWriter final : public ilias::WritableExt<WsMessageWriter<T> > { // Adding extra write method from ilias
 public:
     WsMessageWriter(const WebSocket<T> &ws) = delete;
@@ -331,17 +367,56 @@ friend class WebSocket<T>;
 };
 
 
-// Implementation
-template <Stream T>
+// MARK: Implementation
+template <BufIo T>
+auto WebSocket<T>::accept() -> IoTask<void> {
+    auto conn = Http1Connection<T> { std::exchange(mStream, {}) };
+    ILIAS_CO_TRY(auto stream, co_await conn.recvStream());
+
+    auto method = Method {};
+    auto path = std::string {};
+    auto headers = Headers {};
+    ILIAS_CO_TRYV(co_await stream.readRequest(method, path, headers));
+
+    if (method != Method::Get ||
+        !detail::containsToken(headers.value(Headers::Connection), "upgrade") ||
+        !detail::containsToken(headers.value("Upgrade"), "websocket") ||
+        headers.value("Sec-WebSocket-Version") != "13" ||
+        headers.value("Sec-WebSocket-Key").empty())
+    {
+        co_return Err(WsError::BadHandshake);
+    }
+
+    auto acceptKey = ws::computeAcceptKey(headers.value("Sec-WebSocket-Key"));
+    auto rheaders = Headers {
+        { "Upgrade", "websocket" },
+        { "Connection", "Upgrade" },
+        { "Sec-WebSocket-Accept", acceptKey },
+    };
+    ILIAS_CO_TRYV(co_await stream.writeResponse(Status::SwitchingProtocols, rheaders));
+    ILIAS_CO_TRYV(co_await stream.writeEnd());
+    ILIAS_CO_TRYV(co_await stream.flush());
+
+    stream.close();
+    mWriteMutex = std::make_unique<ilias::Mutex>();
+    mIsClient = false;
+    mStream = conn.detach();
+    mState = WsState::Open;
+
+#if !defined(NDEBUG)
+    ::fprintf(stderr, "[minihttp] ws accept '%s' done\n", path.c_str());
+#endif // NDEBUG
+
+    co_return {};
+}
+
+template <BufIo T>
 auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> {
     if (!headers.contains(Headers::Host)) {
         co_return Err(HttpError::MissingHostHeader);
     }
     auto conn = Http1Connection<T> { std::exchange(mStream, {}) };
-    auto stream = co_await conn.sendStream();
-    if (!stream) {
-        co_return Err(stream.error());
-    }
+    ILIAS_CO_TRY(auto stream, co_await conn.sendStream());
 
     // Generate the Sec-WebSocket-Key
     mRandom = std::make_unique<std::mt19937>(std::random_device {}());
@@ -351,7 +426,7 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
         b = std::byte { static_cast<uint8_t>(dis(*mRandom)) };
     }
     auto key = base64::encode(bytes);
-    auto key2 = base64::encode(detail::sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
+    auto key2 = ws::computeAcceptKey(key);
 
     // Update headers
     headers.append("Upgrade", "websocket");
@@ -360,20 +435,20 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
     headers.append("Sec-WebSocket-Key", key);
 
     // Send the request...
-    ILIAS_CO_TRYV(co_await stream->writeRequest(Method::Get, path, headers));
-    ILIAS_CO_TRYV(co_await stream->writeEnd());
-    ILIAS_CO_TRYV(co_await stream->flush());
+    ILIAS_CO_TRYV(co_await stream.writeRequest(Method::Get, path, headers));
+    ILIAS_CO_TRYV(co_await stream.writeEnd());
+    ILIAS_CO_TRYV(co_await stream.flush());
 
     // Read the response...
     auto rheaders = Headers {};
     auto status = Status {};
-    ILIAS_CO_TRYV(co_await stream->readResponse(status, rheaders));
+    ILIAS_CO_TRYV(co_await stream.readResponse(status, rheaders));
     if (status != Status::SwitchingProtocols) {
         co_return Err(WsError::BadHandshake);
     }
 
     // Check headers...
-    if (rheaders.value("Upgrade") != "websocket") {
+    if (!detail::containsToken(rheaders.value("Upgrade"), "websocket")) {
         co_return Err(WsError::BadHandshake);
     }
     if (rheaders.value("Sec-WebSocket-Accept") != key2) {
@@ -381,6 +456,7 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
     }
 
     // Done here
+    stream.close();
     mWriteMutex = std::make_unique<ilias::Mutex>();
     mIsClient = true;
     mStream = conn.detach();
@@ -394,7 +470,7 @@ auto WebSocket<T>::open(std::string_view path, Headers headers) -> IoTask<void> 
 }
 
 // Shutdown
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::shutdown(uint16_t code, std::string_view reason) -> IoTask<void> {
     if (mState == WsState::Uninitialized) {
         co_return Err(WsError::BadState);
@@ -424,7 +500,7 @@ auto WebSocket<T>::shutdown(uint16_t code, std::string_view reason) -> IoTask<vo
 }
 
 // Single message
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::writeContent(Buffer buffer, WsMessageType type) -> IoTask<void> {
     if (mState != WsState::Open || mHasWriter) {
         co_return Err(WsError::BadState);
@@ -437,12 +513,12 @@ auto WebSocket<T>::writeContent(Buffer buffer, WsMessageType type) -> IoTask<voi
     co_return co_await writeFrame(frame, buffer);
 }
 
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::writeText(std::string_view text) -> IoTask<void> {
     return writeContent(ilias::makeBuffer(text), WsMessageType::Text);
 }
 
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::readContent(std::vector<std::byte> &buffer, WsMessageType &type) -> IoTask<size_t> {
     if (mState == WsState::Closed) {
         co_return Err(WsError::Closed);
@@ -473,7 +549,7 @@ auto WebSocket<T>::readContent(std::vector<std::byte> &buffer, WsMessageType &ty
         if (payloadLen > 0) {
             buffer.resize(buffer.size() + payloadLen);
             auto span = std::span {buffer}.subspan(readed, payloadLen);
-            ILIAS_CO_TRYV(co_await mStream.readAll(span));
+            ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, span));
             readed += payloadLen;
 
             // Apply the mask
@@ -491,18 +567,18 @@ auto WebSocket<T>::readContent(std::vector<std::byte> &buffer, WsMessageType &ty
 }
 
 // Flush
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::flush() -> IoTask<void> {
     auto guard = co_await mWriteMutex->lock();
     co_return co_await mStream.flush();
 }
 
 // Read
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_t &payloadLen) -> IoTask<void> {
     while (true) {
         auto rawFrame = std::array<std::byte, 2> {};
-        ILIAS_CO_TRYV(co_await mStream.readAll(rawFrame));
+        ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, rawFrame));
 
         // Parse the frame
         uint8_t byte1 = std::to_integer<uint8_t>(rawFrame[0]);
@@ -520,14 +596,14 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
             case 126: {
                 // Still need to read 2 bytes
                 uint16_t len = 0;
-                ILIAS_CO_TRYV(co_await mStream.readAll(ilias::makeBuffer(&len, sizeof(len))));
+                ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, ilias::makeBuffer(&len, sizeof(len))));
                 payloadLen = ilias::networkToHost(len);
                 break;
             }
             case 127: {
                 // Still need to read 8 bytes
                 uint64_t len = 0;
-                ILIAS_CO_TRYV(co_await mStream.readAll(ilias::makeBuffer(&len, sizeof(len))));
+                ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, ilias::makeBuffer(&len, sizeof(len))));
                 payloadLen = ilias::networkToHost(len);
                 break;
             }
@@ -539,7 +615,10 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
         }
 
         // Check frame
-        if (mIsClient && (frame.mask || frame.rsv1 || frame.rsv2 || frame.rsv3)) { // Server must not mask the frame
+        if (frame.rsv1 || frame.rsv2 || frame.rsv3) { // No extensions negotiated
+            co_return Err(WsError::BadFrame);
+        }
+        if (mIsClient && frame.mask) { // Server must not mask the frame
             co_return Err(WsError::BadFrame);
         }
         else if (!mIsClient && !frame.mask) { // Client must mask the frame
@@ -551,7 +630,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 
         // This frame is masked, read the mask key
         if (frame.mask) {
-            ILIAS_CO_TRYV(co_await mStream.readAll(maskKey));
+            ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, maskKey));
         }
         else {
             maskKey.fill(std::byte {0});
@@ -572,7 +651,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 #endif // NDEBUG
                 auto data = std::make_unique<std::byte[]>(payloadLen);
                 auto buf = std::span { data.get(), payloadLen };
-                ILIAS_CO_TRYV(co_await mStream.readAll(buf));
+                ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, buf));
                 
                 // Receive a ping frame, send a pong frame back;
                 auto pongFrame = ws::Frame {
@@ -583,6 +662,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 
                 auto guard = co_await mWriteMutex->lock();
                 ILIAS_CO_TRYV(co_await writeFrame(pongFrame, buf));
+                ILIAS_CO_TRYV(co_await mStream.flush());
                 continue;
             }
             case ws::Frame::Pong: {
@@ -591,7 +671,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 #endif // NDEBUG
                 auto data = std::make_unique<std::byte[]>(payloadLen);
                 auto buf = std::span { data.get(), payloadLen };
-                ILIAS_CO_TRYV(co_await mStream.readAll(buf));
+                ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, buf));
                 // TODO: How to verify the pong frame?
                 ws::applyMask(buf, maskKey);
                 continue;
@@ -608,7 +688,7 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
                     auto code = std::array<uint8_t, 2> {};
 
                     // Read the left payload
-                    ILIAS_CO_TRYV(co_await mStream.readAll(buf));
+                    ILIAS_CO_TRYV(co_await ilias::io::readAll(mStream, buf));
                     ws::applyMask(buf, maskKey);
 
                     // Parse code
@@ -636,23 +716,23 @@ auto WebSocket<T>::readFrameHeader(ws::Frame &frame, ws::MaskKey &maskKey, size_
 }
 
 // Write 
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
-    auto frameSize = sizeof(ws::Frame);
-    auto frameBuffer = mStream.prepare(sizeof(ws::Frame) + 8 + 4 + buffer.size()); // Header + max payload length + mask(if needed) + payload
+    std::array<std::byte, sizeof(ws::Frame) + 8 + 4> headerBuf {};
+    auto headerSize = sizeof(ws::Frame);
 
     // Build the header
     if (buffer.size() > std::numeric_limits<uint16_t>::max()) { // Use 64 bit length
         auto size = ilias::hostToNetwork(uint64_t(buffer.size()));
         frame.payloadLen = 127;
-        frameSize += sizeof(uint64_t);
-        ::memcpy(frameBuffer.data() + sizeof(ws::Frame), &size, sizeof(size));
+        ::memcpy(headerBuf.data() + headerSize, &size, sizeof(size));
+        headerSize += sizeof(uint64_t);
     }
     else if (buffer.size() >= 126) { // Use 16 bit length
         auto size = ilias::hostToNetwork(uint16_t(buffer.size()));
         frame.payloadLen = 126;
-        frameSize += sizeof(uint16_t);
-        ::memcpy(frameBuffer.data() + sizeof(ws::Frame), &size, sizeof(size));
+        ::memcpy(headerBuf.data() + headerSize, &size, sizeof(size));
+        headerSize += sizeof(uint16_t);
     }
     else { // Use 7 bit length
         frame.payloadLen = uint8_t(buffer.size());
@@ -669,8 +749,8 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
     byte1 |= frame.opcode;
     byte2 |= frame.mask << 7;
     byte2 |= frame.payloadLen;
-    frameBuffer[0] = std::byte(byte1);
-    frameBuffer[1] = std::byte(byte2);
+    headerBuf[0] = std::byte(byte1);
+    headerBuf[1] = std::byte(byte2);
 
     // Write the mask if needed
     auto mask = ws::MaskKey {};
@@ -681,22 +761,31 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
         auto dis = std::uniform_int_distribution<uint32_t> {};
         mask = std::bit_cast<ws::MaskKey>(dis(*mRandom));
 
-        ::memcpy(frameBuffer.data() + frameSize, &mask, sizeof(mask));
-        frameSize += 4;
+        ::memcpy(headerBuf.data() + headerSize, &mask, sizeof(mask));
+        headerSize += 4;
     }
 
-    // Copy the payload and mask it if needed
+    // Write frame header
+    ILIAS_CO_TRYV(co_await ilias::io::writeAll(mStream, std::span { headerBuf }.subspan(0, headerSize)));
+
+    // Write payload
     if (!buffer.empty()) {
-        ::memcpy(frameBuffer.data() + frameSize, buffer.data(), buffer.size());
-        if (frame.mask) { // Apply the mask
-            auto span = frameBuffer.subspan(frameSize, buffer.size());
-            ws::applyMask(span, mask);
+        if (frame.mask) {
+            std::array<std::byte, 4096> chunk {};
+            size_t offset = 0;
+            while (offset < buffer.size()) {
+                auto n = std::min(chunk.size(), buffer.size() - offset);
+                auto dst = std::span { chunk }.subspan(0, n);
+                ::memcpy(dst.data(), buffer.data() + offset, n);
+                ws::applyMask(dst, mask, offset);
+                ILIAS_CO_TRYV(co_await ilias::io::writeAll(mStream, dst));
+                offset += n;
+            }
         }
-        frameSize += buffer.size();
+        else {
+            ILIAS_CO_TRYV(co_await ilias::io::writeAll(mStream, buffer));
+        }
     }
-
-    // Commit it
-    mStream.commit(frameSize);
 
 #if !defined(NDEBUG)
     ::fprintf(stderr, "[minihttp] ws write frame: fin=%d, opcode=%d, payloadLen=%zu\n", int(frame.fin), int(frame.opcode), buffer.size());
@@ -705,7 +794,7 @@ auto WebSocket<T>::writeFrame(ws::Frame frame, Buffer buffer) -> IoTask<void> {
 }
 
 // Writer
-template <Stream T>
+template <BufIo T>
 auto WebSocket<T>::writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T> > {
     if (mState == WsState::Closed) {
         co_return Err(WsError::Closed);
@@ -716,7 +805,7 @@ auto WebSocket<T>::writeMessage(WsMessageType type) -> IoTask<WsMessageWriter<T>
     co_return WsMessageWriter<T> { this, type };
 }
 
-template <Stream T>
+template <BufIo T>
 auto WsMessageWriter<T>::write(Buffer buffer) -> IoTask<size_t> {
     if (mWs.get_deleter().fin) {
         co_return 0;
@@ -734,7 +823,7 @@ auto WsMessageWriter<T>::write(Buffer buffer) -> IoTask<size_t> {
     co_return buffer.size();
 }
 
-template <Stream T>
+template <BufIo T>
 auto WsMessageWriter<T>::shutdown() -> IoTask<void> {
     auto fin = std::exchange(mWs.get_deleter().fin, true);
     if (fin) { // Already shutdown
@@ -749,13 +838,13 @@ auto WsMessageWriter<T>::shutdown() -> IoTask<void> {
     co_return co_await mWs->writeFrame(frame, Buffer {});
 }
 
-template <Stream T>
+template <BufIo T>
 auto WsMessageWriter<T>::flush() -> IoTask<void> {
     return mWs->flush();
 }
 
-// TODO: Reader
-template <Stream T>
+// Reader
+template <BufIo T>
 auto WebSocket<T>::readMessage() -> IoTask<WsMessageReader<T> > {
     if (mState == WsState::Closed) {
         co_return Err(WsError::Closed);
@@ -773,7 +862,7 @@ auto WebSocket<T>::readMessage() -> IoTask<WsMessageReader<T> > {
     co_return WsMessageReader<T> { this, frame, maskKey, payloadLen };
 }
 
-template <Stream T>
+template <BufIo T>
 auto WsMessageReader<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
     auto readed = size_t {};
     while (!buffer.empty()) {
@@ -793,7 +882,7 @@ auto WsMessageReader<T>::read(MutableBuffer buffer) -> IoTask<size_t> {
         }
         auto left = std::min(mPayloadLen - mOffset, buffer.size());
         auto span = buffer.subspan(0, left);
-        ILIAS_CO_TRYV(co_await mWs->mStream.readAll(span));
+        ILIAS_CO_TRYV(co_await ilias::io::readAll(mWs->mStream, span));
         ws::applyMask(span, mMaskKey, mOffset);
 
         // Advance the cursor

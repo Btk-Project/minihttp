@@ -8,10 +8,10 @@
 using namespace ilias::literals;
 
 auto handleConn(ilias::TcpStream tcpStream) -> ilias::IoTask<void> {
-    auto conn = minihttp::Http1Connection{std::move(tcpStream)};
-    auto method = minihttp::Method {};
-    auto path = std::string {};
-    auto headers = minihttp::Headers {};
+    minihttp::Http1Connection conn{ilias::BufStream{std::move(tcpStream)}};
+    minihttp::Method method{};
+    std::string path{};
+    minihttp::Headers headers{};
     while (true) {
         ILIAS_CO_TRY(auto stream, co_await conn.recvStream());
         path.clear();
