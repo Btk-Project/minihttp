@@ -496,7 +496,7 @@ auto WebSocket<T>::shutdown(uint16_t code, std::string_view reason) -> IoTask<vo
     content.insert(content.end(), reasonBytes.begin(), reasonBytes.end());
     auto guard = co_await mWriteMutex->lock();
     ILIAS_CO_TRYV(co_await writeFrame(frame, content));
-    ILIAS_CO_TRYV(co_await flush());
+    ILIAS_CO_TRYV(co_await mStream.flush());
     mState = WsState::Closed;
     co_return {};
 }

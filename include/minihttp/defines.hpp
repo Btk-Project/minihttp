@@ -15,24 +15,29 @@
     throw __VA_ARGS__
 
 namespace minihttp {
-    using ilias::IoGenerator;
-    using ilias::IoResult;
-    using ilias::IoError;
-    using ilias::IoTask;
-    using ilias::Task;
-    using ilias::Generator;
-    using ilias::MutableBuffer;
-    using ilias::Buffer;
-    using ilias::StreamView;
-    using ilias::DynStream;
-    using ilias::Stream;
-    using ilias::Err;
 
-    template <typename T>
-    concept BufIo = ilias::BufReadable<T> && ilias::Writable<T>;
+// Re-import ilias types
+using ilias::IoGenerator;
+using ilias::IoResult;
+using ilias::IoError;
+using ilias::IoTask;
+using ilias::Task;
+using ilias::Generator;
+using ilias::MutableBuffer;
+using ilias::Buffer;
+using ilias::StreamView;
+using ilias::DynStream;
+using ilias::Stream;
+using ilias::Err;
 
-    using DynBufIo = ilias::BufStream<ilias::DynStream>;
+// The Buf Io we used, only need buf-readable and writable
+template <typename T>
+concept BufIo = ilias::BufReadable<T> && ilias::Writable<T>;
 
-    template<class... Ts>
-    struct Overloads : public Ts... { using Ts::operator()...; };
+// The default dyn buf io
+using DynBufIo = ilias::BufStream<ilias::DynStream>;
+
+template<class... Ts>
+struct Overloads : public Ts... { using Ts::operator()...; };
+
 } // namespace minihttp

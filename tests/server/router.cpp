@@ -4,13 +4,19 @@
 #include <iostream>
 
 using namespace std::literals;
-using namespace minihttp::server;
 using namespace minihttp;
+using namespace minihttp::server;
+using namespace minihttp::server::extract;
+using namespace minihttp::server::response;
+
+constexpr std::string_view INDEX_HTML = R"html(
+<html>Hello, world!</html>
+)html";
 
 void ilias_main() {
-    auto router = Router()
-        .get("/", []() -> Task<Html<const char*> > {
-            co_return Html { "<html>Hello, world!</html>" };
+    auto router = Router{}
+        .get("/", []() -> Task<Html<std::string_view> > {
+            co_return Html{INDEX_HTML};
         })
         .get("/403", []() {
             return std::make_pair(Status::Forbidden, Html { "Forbidden" });
@@ -20,7 +26,7 @@ void ilias_main() {
         })
         .get("/path", [](Path<std::string> path) {
             auto &[p] = path;
-            return Text { p };
+            return Text { std::move(p) };
         })
         .get("/sse", []() -> Sse {
             return {
@@ -44,22 +50,34 @@ void ilias_main() {
                 content += k + "=" + v + "&";
             }
             if (!content.empty()) {
-                content.pop_back();                
+                content.pop_back();
             }
-            return {std::move(content)};
+            return { std::move(content) };
         })
         .get("/wildcard/*/", [](Path<std::string> path) -> Text<std::string> {
             auto &[p] = path;
             return { std::move(p) };
         })
-    ;
-    auto setter = [](ilias::SocketView socket) {
-        return socket.setOption(ilias::sockopt::ReuseAddress(true));
-    };
+        .get("/ws", [](WebSocketUpgrade ws) -> Response {
+            return std::move(ws).onUpgrade([](ServerWebSocket socket) -> IoTask<void> {
+                std::vector<std::byte> buf;
+                WsMessageType type;
+                while (true) {
+                    auto n = co_await socket.readContent(buf, type);
+                    if (!n) {
+                        break;
+                    }
+                    ILIAS_CO_TRYV(co_await socket.writeContent(buf, type));
+                    ILIAS_CO_TRYV(co_await socket.flush());
+                }
+                co_return {};
+            });
+        });
+
     auto listener = co_await ilias::TcpBuilder{AF_INET}
         .option(ilias::sockopt::ReuseAddress{true})
         .bind("127.0.0.1:25565");
-    
+
     auto [res, stop] = co_await ilias::whenAny(
         serve(std::move(listener.value()), std::move(router)),
         ilias::signal::ctrlC()

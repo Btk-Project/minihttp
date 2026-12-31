@@ -54,6 +54,16 @@ target("test_client")
 target_end()
 
 -- Server tests
+target("test_server")
+    set_group("tests/server")
+    add_tests("test_server")
+    set_default(false)
+    set_kind("binary")
+    add_files("server/server.cpp")
+    add_deps("minihttp")
+    add_packages("ilias", "gtest")
+target_end()
+
 target("test_router")
     set_group("tests/server")
     set_default(false)
