@@ -15,18 +15,29 @@
 
 namespace minihttp::server::extract {
 
+// Re-import bidirectional types
 using server::Text;
 using server::Blob;
 using server::Json;
 
+// The error of the extract, produce an response
 using Rejection = Response;
 
+// The sync result of the extract, produce T or Rejection
 template <typename T>
 using ExtractResult = ilias::Result<T, Rejection>;
 
+// The async version of the extract
 template <typename T>
 using ExtractTask = Task<ExtractResult<T> >;
 
+// The type alowed in extract
+template <typename Ret, typename T>
+concept ExtractReturn =
+    std::same_as<Ret, ExtractResult<T> > ||
+    std::same_as<Ret, ExtractTask<T> >;
+
+// Helper to make an rejection
 inline auto makeRejection(Status status, std::string message) -> Rejection {
     return Response::fromStatus(status)
         .withHeader(Headers::ContentType, "text/plain; charset=utf-8")
@@ -56,8 +67,7 @@ struct FromRequest;
  */
 template <typename T>
 concept ExtractableParts = !std::is_reference_v<T> && requires(RequestParts &parts) {
-    { FromRequestParts<std::remove_cvref_t<T> >::from(parts) }
-        -> std::same_as<ExtractTask<std::remove_cvref_t<T> > >;
+    { FromRequestParts<std::remove_cv_t<T> >::from(parts) } -> ExtractReturn<std::remove_cv_t<T>>;
 };
 
 /**
@@ -67,14 +77,13 @@ concept ExtractableParts = !std::is_reference_v<T> && requires(RequestParts &par
  */
 template <typename T>
 concept Extractable = !std::is_reference_v<T> && (ExtractableParts<T> || requires(Request &req) {
-    { FromRequest<std::remove_cvref_t<T> >::from(req) }
-        -> std::same_as<ExtractTask<std::remove_cvref_t<T> > >;
+    { FromRequest<std::remove_cv_t<T> >::from(req) } -> ExtractReturn<std::remove_cv_t<T> >;
 });
 
 // Any FromRequestParts extractor automatically satisfies FromRequest
 template <ExtractableParts T>
 struct FromRequest<T> {
-    static auto from(Request &req) -> ExtractTask<T> {
+    static auto from(Request &req) {
         return FromRequestParts<T>::from(req.parts);
     }
 };
@@ -102,29 +111,29 @@ struct Extension {
 // Builtin FromRequestParts specializations
 template <>
 struct FromRequestParts<Method> {
-    static auto from(RequestParts &parts) -> ExtractTask<Method> {
-        co_return parts.method;
+    static auto from(RequestParts &parts) -> ExtractResult<Method> {
+        return parts.method;
     }
 };
 
 template <>
 struct FromRequestParts<Headers> {
-    static auto from(RequestParts &parts) -> ExtractTask<Headers> {
-        co_return parts.headers;
+    static auto from(RequestParts &parts) -> ExtractResult<Headers> {
+        return parts.headers;
     }
 };
 
 template <typename T> requires (std::constructible_from<T, std::string_view>)
 struct FromRequestParts<Path<T> > {
-    static auto from(RequestParts &parts) -> ExtractTask<Path<T> > {
-        co_return Path<T> { T{parts.path()} };
+    static auto from(RequestParts &parts) -> ExtractResult<Path<T> > {
+        return Path<T> { T{parts.path()} };
     }
 };
 
 template <>
 struct FromRequestParts<Query<UrlParams> > {
-    static auto from(RequestParts &parts) -> ExtractTask<Query<UrlParams> > {
-        auto params = UrlParams {};
+    static auto from(RequestParts &parts) -> ExtractResult<Query<UrlParams> > {
+        auto params = UrlParams{};
         auto rawQuery = parts.query();
         if (!rawQuery.empty()) {
             for (auto subRange : std::views::split(rawQuery, '&')) {
@@ -142,57 +151,69 @@ struct FromRequestParts<Query<UrlParams> > {
                 params.emplace(Url::decodeComponent(key).value_or(""), Url::decodeComponent(value).value_or(""));
             }
         }
-        co_return Query<UrlParams> { std::move(params) };
+        return Query<UrlParams> { std::move(params) };
     }
 };
 
 template <typename T>
 struct FromRequestParts<Extension<T> > {
-    static auto from(RequestParts &parts) -> ExtractTask<Extension<T> > {
+    static auto from(RequestParts &parts) -> ExtractResult<Extension<T> > {
         if constexpr (std::copy_constructible<T>) {
             if (auto *ptr = parts.extensions.get<T>()) {
-                co_return Extension<T> { *ptr };
+                return Extension<T> { *ptr };
             }
         }
         else {
             if (auto val = parts.extensions.take<T>()) {
-                co_return Extension<T> { std::move(*val) };
+                return Extension<T> { std::move(*val) };
             }
         }
-        co_return Err(makeRejection(Status::InternalServerError, "Missing request extension"));
+        return Err(makeRejection(Status::InternalServerError, "Missing request extension"));
     }
 };
 
 template <ExtractableParts T>
 struct FromRequestParts<std::optional<T> > {
-    static auto from(RequestParts &parts) -> ExtractTask<std::optional<T> > {
-        auto res = co_await FromRequestParts<T>::from(parts);
-        if (!res) {
+    // For async version and sync version
+    static auto fromImpl(ExtractResult<T> val) -> ExtractResult<std::optional<T> > {
+        if (val) {
+            return std::optional<T> { std::nullopt };
+        }
+        return std::optional<T> { std::move(*val) };
+    }
+
+    static auto fromImpl(ExtractTask<T> task) -> ExtractTask<std::optional<T> > {
+        auto val = co_await std::move(task);
+        if (val) {
             co_return std::optional<T> { std::nullopt };
         }
-        co_return std::optional<T> { std::move(*res) };
+        co_return std::optional<T> { std::move(*val) };
+    }
+
+    static auto from(RequestParts &parts){
+        return fromImpl(FromRequestParts<T>::from(parts));
     }
 };
 
 // Builtin FromRequest (body-consuming) specializations
 template <>
 struct FromRequest<Request> {
-    static auto from(Request &req) -> ExtractTask<Request> {
-        co_return std::move(req);
+    static auto from(Request &req) -> ExtractResult<Request> {
+        return std::move(req);
     }
 };
 
 template <>
 struct FromRequest<RawBody> {
-    static auto from(Request &req) -> ExtractTask<RawBody> {
-        co_return RawBody { .stream = req.body };
+    static auto from(Request &req) -> ExtractResult<RawBody> {
+        return RawBody { .stream = req.body };
     }
 };
 
 template <>
 struct FromRequest<Blob<BodyStream> > {
-    static auto from(Request &req) -> ExtractTask<Blob<BodyStream> > {
-        co_return Blob<BodyStream> { .value = req.body };
+    static auto from(Request &req) -> ExtractResult<Blob<BodyStream> > {
+        return Blob<BodyStream> { .value = req.body };
     }
 };
 
@@ -218,7 +239,7 @@ struct FromRequest<Blob<std::vector<std::byte> > > {
 template <>
 struct FromRequest<std::string> {
     static auto from(Request &req) -> ExtractTask<std::string> {
-        auto str = std::string {};
+        std::string str{};
         if (auto res = co_await req.body.readToEnd(str); !res) {
             co_return Err(makeRejection(Status::BadRequest, "Failed to read request body: " + res.error().message()));
         }

@@ -64,8 +64,9 @@ inline constexpr bool ConstInvocableWith = false;
 template <typename Fn, typename ...Args>
 inline constexpr bool ConstInvocableWith<Fn, std::tuple<Args...> > = std::invocable<const Fn &, Args...>;
 
+// Get the extractor by given sequences
 template <size_t Idx, size_t Total, typename T>
-auto invokeExtractor(Request &request) -> extract::ExtractTask<T> {
+auto invokeExtractor(Request &request) {
     if constexpr (Idx + 1 < Total) {
         return extract::FromRequestParts<T>::from(request.parts);
     }
@@ -74,31 +75,124 @@ auto invokeExtractor(Request &request) -> extract::ExtractTask<T> {
     }
 }
 
+// Heper to check the extract T is sync
+template <size_t Idx, size_t Total, typename T>
+inline constexpr bool IsSyncExtractor = std::same_as<
+    decltype(invokeExtractor<Idx, Total, T>(std::declval<Request &>())),
+    extract::ExtractResult<T>
+>;
+
 // The Handler type, convert the Request -> Response
 using DynAsyncHandler = std::move_only_function<Task<Response>(Request) const>;
 using DynSyncHandler = std::move_only_function<Response(Request) const>;
 using DynHandler = std::variant<DynAsyncHandler, DynSyncHandler>;
 
+// MARK: Slots
+// Slots for store the return type of the extraction
+template <typename T>
+union UninitSlot {
+    T value;
+
+    UninitSlot() noexcept {}
+    ~UninitSlot() noexcept {}
+};
+
+// Extract from left to right and short-circuit on failure; 
+// mCount tracks the initialized range.
+template <typename... Args> requires(sizeof...(Args) <= 255)
+class RawSlots {
+public:
+    RawSlots() noexcept = default;
+    RawSlots(const RawSlots &) = delete;
+    ~RawSlots() noexcept {
+        destroyImpl(std::index_sequence_for<Args...>{});
+    }
+
+    template <size_t I, typename... Ts>
+    auto emplace(Ts &&...args) -> auto & {
+        assert(I == mCount);
+        auto *ptr = std::construct_at(
+            std::addressof(std::get<I>(mStorage).value),
+            std::forward<Ts>(args)...
+        );
+        ++mCount;
+        return *ptr;
+    }
+
+    template <size_t I>
+    auto get() noexcept -> auto & {
+        assert(I < mCount);
+        return std::get<I>(mStorage).value;
+    }
+
+    template <size_t I>
+    auto take() noexcept -> auto && {
+        assert(I < mCount);
+        return std::move(std::get<I>(mStorage).value);
+    }
+
+private:
+    template <size_t... I>
+    void destroyImpl(std::index_sequence<I...>) noexcept {
+        (destroyIf<sizeof...(I) - 1 - I>(), ...);
+    }
+
+    template <size_t Rev>
+    void destroyIf() noexcept {
+        if (Rev < mCount) {
+            std::destroy_at(std::addressof(std::get<Rev>(mStorage).value));
+        }
+    }
+
+    std::tuple<UninitSlot<Args>...> mStorage;
+    std::uint8_t                    mCount = 0;
+};
+
 // MARK: co_await && ...
 // HACK: Waiting for C++26 `template for`...
+#if __cpp_expansion_statements < 202506L
+template <typename T>
+auto toAwaiter(extract::ExtractTask<T> task) {
+    // HACK: Deps on the ilias impl
+    return std::move(task).operator co_await(); 
+}
+
+template <typename T>
+auto toAwaiter(extract::ExtractResult<T> result) {
+    return ilias::just(std::move(result));
+}
+
+template <size_t Idx, size_t Total, typename T>
+auto invokeExtractorAwaiter(Request &request) {
+    return toAwaiter(invokeExtractor<Idx, Total, T>(request));
+}
+
 // Runs a heterogeneous pack of ExtractTask<Args>... one step at a time inside a plain `for` loop
 // without creating recursive wrapper coroutines or putting `co_await` inside pack-expanded
 // `{ ... }` / `&&` expressions (which MSVC currently miscompiles / evaluates right-to-left).
 template <typename ...Args>
 class ExtractorStep {
+    // For gen the types
+    template <size_t ...I>
+    static auto makeAwaiterVar(std::index_sequence<I...>)
+        -> std::variant<decltype(invokeExtractorAwaiter<I, sizeof...(I), Args>(std::declval<Request &>()))...>;
 public:
-    using Slots      = std::tuple<std::optional<Args>...>;
-    using AwaiterVar = std::variant<decltype(std::declval<extract::ExtractTask<Args> >().operator co_await())...>;
+    using AwaiterVar = decltype(makeAwaiterVar(std::index_sequence_for<Args...>{}));
+    using Slots      = RawSlots<Args...>;
 
     ExtractorStep(size_t idx, Request &req, Slots &slots) :
         mAwaiter(makeAwaiter(idx, req, std::index_sequence_for<Args...>{})),
-        mSlots(&slots)
+        mSlots(slots)
     {}
 
-    // DIRTY: Deps on the ilias impl
+    // HACK: Deps on the ilias impl
     // Forward CoroContext from ilias::CoroPromise::await_transform into the active TaskAwaiter.
     auto setContext(auto &ctx) noexcept -> void {
-        std::visit([&](auto &aw) { aw.task().setContext(ctx); }, mAwaiter);
+        std::visit([&](auto &aw) {
+            if constexpr (requires { aw.task().setContext(ctx); }) {
+                aw.task().setContext(ctx);
+            }
+        }, mAwaiter);
     }
 
     auto await_ready() noexcept -> bool {
@@ -120,9 +214,9 @@ private:
     static auto makeAwaiter(size_t idx, Request &req, std::index_sequence<I...>) -> AwaiterVar {
         assert(idx < sizeof...(I));
         using Fn = AwaiterVar(*)(Request &);
-        constexpr std::array<Fn, sizeof...(I)> table = {
+        constexpr std::array<Fn, sizeof...(I)> table {
             +[](Request &r) -> AwaiterVar {
-                return AwaiterVar(std::in_place_index<I>, invokeExtractor<I, sizeof...(I), Args>(r).operator co_await());
+                return AwaiterVar(std::in_place_index<I>, invokeExtractorAwaiter<I, sizeof...(I), Args>(r));
             }...
         };
         return table[idx](req);
@@ -131,24 +225,27 @@ private:
     template <size_t ...I>
     auto resumeImpl(std::index_sequence<I...>) -> std::optional<extract::Rejection> {
         using Fn = std::optional<extract::Rejection>(*)(AwaiterVar &, Slots &);
-        constexpr std::array<Fn, sizeof...(I)> table = {
+        constexpr std::array<Fn, sizeof...(I)> table {
             +[](AwaiterVar &av, Slots &s) -> std::optional<extract::Rejection> {
                 auto res = std::get<I>(av).await_resume();
                 if (res) [[likely]] {
-                    std::get<I>(s).emplace(std::move(*res));
+                    s.template emplace<I>(std::move(*res));
                     return std::nullopt;
                 }
                 return std::move(res.error());
             }...
         };
-        return table[mAwaiter.index()](mAwaiter, *mSlots);
+        return table[mAwaiter.index()](mAwaiter, mSlots);
     }
 
     AwaiterVar mAwaiter;
-    Slots     *mSlots;
+    Slots     &mSlots;
 };
+#else
+    #error "TODO"
+#endif // __cpp_expansion_statements < 202506L
 
-// MARK: Handler
+// MARK: Handler Async
 // For extract or handler has atleast one async
 template <typename Fn, typename ...Args, size_t ...I>
 auto makeDynAsyncHandlerImpl(Fn rawHandler, std::index_sequence<I...>) -> DynAsyncHandler {
@@ -157,15 +254,33 @@ auto makeDynAsyncHandlerImpl(Fn rawHandler, std::index_sequence<I...>) -> DynAsy
     return [h = std::move(rawHandler)](Request request) -> Task<Response> {
         // Store each extracted argument in an optional slot so non-default-constructible
         // extractors (e.g. WebSocketUpgrade) can be populated sequentially.
-        std::tuple<std::optional<Args>...> slots;
+        RawSlots<Args...> slots;
 
         if constexpr (sizeof...(Args) > 0) {
             // Run extractors strictly left-to-right; each step's TaskAwaiter is destroyed at the
             // end of its loop iteration before the next extractor starts, and any rejection
             // short-circuits immediately without invoking remaining extractors.
-            for (size_t idx = 0; idx < sizeof...(Args); ++idx) {
-                if (auto rej = co_await ExtractorStep<Args...>{idx, request, slots}) {
+            if constexpr ((IsSyncExtractor<I, sizeof...(Args), Args> && ...)) { // All sync, fast path
+                std::optional<extract::Rejection> rej;
+                bool ok = ([&] {
+                    auto res = invokeExtractor<I, sizeof...(Args), Args>(request);
+                    if (res) [[likely]] {
+                        slots.template emplace<I>(std::move(*res));
+                        return true;
+                    }
+                    rej.emplace(std::move(res.error()));
+                    return false;
+                }() && ...);
+
+                if (!ok) [[unlikely]] {
                     co_return std::move(*rej);
+                }
+            }
+            else { // Async
+                for (size_t idx = 0; idx < sizeof...(Args); ++idx) {
+                    if (auto rej = co_await ExtractorStep<Args...>{idx, request, slots}) {
+                        co_return std::move(*rej);
+                    }
                 }
             }
         }
@@ -173,32 +288,67 @@ auto makeDynAsyncHandlerImpl(Fn rawHandler, std::index_sequence<I...>) -> DynAsy
         // All extractors succeeded, invoke the handler with the extracted values
         if constexpr (AsyncReturnResponse<ReturnType>) {
             if constexpr (std::is_same_v<ReturnType, Task<void> >) {
-                co_await h(std::move(*std::get<I>(slots))...);
+                co_await h(slots.template take<I>()...);
                 co_return Response{};
             }
             else {
                 co_return response::into(
-                    co_await h(std::move(*std::get<I>(slots))...)
+                    co_await h(slots.template take<I>()...)
                 );
             }
         }
         else {
             if constexpr (std::is_same_v<ReturnType, void>) {
-                h(std::move(*std::get<I>(slots))...);
+                h(slots.template take<I>()...);
                 co_return Response{};
             }
             else {
                 co_return response::into(
-                    h(std::move(*std::get<I>(slots))...)
+                    h(slots.template take<I>()...)
                 );
             }
         }
     };
 }
 
-// TODO: For all extract and handler is sync
-// template <typename Fn, typename ...Args, size_t ...I>
-// auto makeDynSyncHandlerImpl(Fn rawHandler, std::index_sequence<I...>) -> DynAsyncHandler {}
+// MARK: Handler Sync
+// As same as async version, ALL FAST PATH!!!
+template <typename Fn, typename ...Args, size_t ...I>
+auto makeDynSyncHandlerImpl(Fn rawHandler, std::index_sequence<I...>) -> DynSyncHandler {
+    using ReturnType = typename FnTraits<Fn>::ReturnType;
+
+    return [h = std::move(rawHandler)](Request request) -> Response {
+        RawSlots<Args...> slots;
+
+        if constexpr (sizeof...(Args) > 0) {
+            std::optional<extract::Rejection> rej;
+            bool ok = ([&] {
+                auto res = invokeExtractor<I, sizeof...(Args), Args>(request);
+                if (res) [[likely]] {
+                    slots.template emplace<I>(std::move(*res));
+                    return true;
+                }
+                rej.emplace(std::move(res.error()));
+                return false;
+            }() && ...);
+
+            if (!ok) [[unlikely]] {
+                return std::move(*rej);
+            }
+        }
+
+        // Call the handler
+        if constexpr (std::is_same_v<ReturnType, void>) {
+            h(slots.template take<I>()...);
+            return Response{};
+        }
+        else {
+            return response::into(
+                h(slots.template take<I>()...)
+            );
+        }
+    };
+}
 
 // Helper to expand the tuple
 template <typename Fn, typename Tuple>
@@ -206,13 +356,29 @@ struct HandlerFactory;
 
 template <typename Fn, typename ...Args>
 struct HandlerFactory<Fn, std::tuple<Args...> > {
+    template <typename ...Ts, size_t ...I>
+    static auto makeImpl(Fn rawHandler, std::index_sequence<I...> seq) -> DynHandler {
+        using ReturnType = typename FnTraits<Fn>::ReturnType;
+
+        // Check all path is sync
+        constexpr bool allSync = 
+            !AsyncReturnResponse<ReturnType> &&
+            (IsSyncExtractor<I, sizeof...(Ts), Ts> && ...);
+
+        if constexpr (allSync) { // FAST PATH
+            return makeDynSyncHandlerImpl<Fn, Ts...>(std::move(rawHandler), seq);
+        }
+        else {
+            return makeDynAsyncHandlerImpl<Fn, Ts...>(std::move(rawHandler), seq);
+        }
+    }
+
     static auto make(Fn rawHandler) -> DynHandler {
-        return makeDynAsyncHandlerImpl<Fn, std::remove_cvref_t<Args>...>(
+        return makeImpl<std::remove_cvref_t<Args>...>(
             std::move(rawHandler),
             std::index_sequence_for<Args...>{}
         );
-    }
-};
+    }};
 
 } // namespace detail
 

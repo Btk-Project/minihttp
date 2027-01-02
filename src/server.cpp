@@ -24,7 +24,6 @@ auto server::serve(IoGenerator<DynStream> listener, Router router) -> IoTask<voi
 }
 
 auto server::Router::handle(DynStream connStream) const -> IoTask<void> {
-    const DynHandler defaultHandler{ std::bind(&Router::onRequest404, this, std::placeholders::_1) };
     Http1Connection<DynBufIo> conn{ DynBufIo { std::move(connStream) } };
     while (true) {
         ILIAS_CO_TRY(auto stream, co_await conn.recvStream());
@@ -35,9 +34,6 @@ auto server::Router::handle(DynStream connStream) const -> IoTask<void> {
 
         auto reqMethod = parts.method;
         auto handler = findHandler(reqMethod, parts.path());
-        if (!handler) {
-            handler = &defaultHandler;
-        }
 
         Request request {
             .parts = std::move(parts),
@@ -46,7 +42,10 @@ auto server::Router::handle(DynStream connStream) const -> IoTask<void> {
 
         // Call the handler, we need pattern matching :(
         std::optional<Response> response_;
-        if (auto h = std::get_if<detail::DynAsyncHandler>(handler)) {
+        if (!handler) {
+            response_ = onRequest404(std::move(request));
+        }
+        else if (auto h = std::get_if<detail::DynAsyncHandler>(handler)) {
             response_ = co_await (*h)(std::move(request));
         } 
         else {

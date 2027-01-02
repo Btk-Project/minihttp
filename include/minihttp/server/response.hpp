@@ -42,6 +42,7 @@ struct Response {
         return resp;
     }
 
+    // Modifer
     template <typename Self>
     auto withStatus(this Self &&self, Status s) -> auto && {
         self.status = s;
@@ -97,6 +98,7 @@ struct Json {
 
 namespace response {
 
+// Re-import response types
 using server::Text;
 using server::Blob;
 using server::Json;

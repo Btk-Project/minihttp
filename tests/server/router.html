@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>minihttp Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 680px; margin: 24px auto; padding: 0 12px; }
+  .row { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; align-items: center; }
+  input, button { padding: 5px 10px; font-size: 14px; }
+  input { flex: 1; min-width: 140px; }
+  pre { background: #f4f4f5; padding: 12px; border-radius: 6px; height: 280px; overflow: auto; font-size: 13px; white-space: pre-wrap; margin: 0; }
+</style>
+</head>
+<body>
+  <h3>minihttp Router Test</h3>
+
+  <div class="row">
+    <button onclick="req('/text')">GET /text</button>
+    <button onclick="req('/403')">GET /403</button>
+    <button onclick="req('/path')">GET /path</button>
+  </div>
+
+  <div class="row">
+    <input id="q" value="a=1&b=2" placeholder="query params">
+    <button onclick="req('/query?' + $('q').value)">GET /query</button>
+  </div>
+
+  <div class="row">
+    <input id="w" value="hello" placeholder="wildcard">
+    <button onclick="req('/wildcard/' + $('w').value + '/')">GET /wildcard/*/</button>
+  </div>
+
+  <div class="row">
+    <input id="p" value="Hello POST" placeholder="post body">
+    <button onclick="req('/post', {method:'POST', headers:{'Content-Type':'text/plain'}, body:$('p').value})">POST /post</button>
+  </div>
+
+  <div class="row">
+    <button onclick="toggleSse(this)">Connect SSE</button>
+    <button onclick="toggleWs(this)">Connect WS</button>
+    <input id="wsMsg" value="Hello WS" placeholder="ws message" onkeydown="if(event.key==='Enter')sendWs()">
+    <button onclick="sendWs()">Send WS</button>
+  </div>
+
+  <div class="row" style="justify-content:space-between">
+    <strong>Output</strong>
+    <button onclick="$('out').textContent=''">Clear</button>
+  </div>
+  <pre id="out"></pre>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const log = msg => {
+    const out = $('out');
+    out.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+    out.scrollTop = out.scrollHeight;
+  };
+
+  async function req(url, opt) {
+    try {
+      const res = await fetch(url, opt);
+      log(`${opt?.method || 'GET'} ${url} -> ${res.status}: ${await res.text()}`);
+    } catch (e) {
+      log(`ERR ${url}: ${e}`);
+    }
+  }
+
+  let es = null;
+  function toggleSse(btn) {
+    if (es) {
+      es.close();
+      es = null;
+      btn.textContent = 'Connect SSE';
+      return log('SSE closed');
+    }
+    es = new EventSource('/sse');
+    btn.textContent = 'Stop SSE';
+    es.onopen = () => log('SSE open');
+    es.onmessage = e => log('SSE: ' + e.data);
+    es.onerror = () => log('SSE error');
+  }
+
+  let ws = null;
+  function toggleWs(btn) {
+    if (ws) return ws.close();
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    btn.textContent = 'Close WS';
+    ws.onopen = () => log('WS open');
+    ws.onmessage = e => log('WS recv: ' + e.data);
+    ws.onerror = () => log('WS error');
+    ws.onclose = () => {
+      log('WS closed');
+      ws = null;
+      btn.textContent = 'Connect WS';
+    };
+  }
+
+  function sendWs() {
+    if (!ws || ws.readyState !== 1) return log('WS not connected');
+    const msg = $('wsMsg').value;
+    ws.send(msg);
+    log('WS send: ' + msg);
+  }
+</script>
+</body>
+</html>

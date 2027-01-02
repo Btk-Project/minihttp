@@ -70,4 +70,8 @@ target("test_router")
     set_kind("binary")
     add_files("server/router.cpp")
     add_deps("minihttp")
+
+    -- Embed html
+    add_rules("utils.bin2obj", {extensions = ".html"})
+    add_files("server/router.html")
 target_end()

@@ -9,14 +9,16 @@ using namespace minihttp::server;
 using namespace minihttp::server::extract;
 using namespace minihttp::server::response;
 
-constexpr std::string_view INDEX_HTML = R"html(
-<html>Hello, world!</html>
-)html";
+extern "C" {
+    extern const char _binary_router_html_start[];
+    extern const char _binary_router_html_end[];
+}
 
 void ilias_main() {
     auto router = Router{}
-        .get("/", []() -> Task<Html<std::string_view> > {
-            co_return Html{INDEX_HTML};
+        .get("/", []() -> Html<std::string_view> {
+            std::string_view html{_binary_router_html_start, _binary_router_html_end};
+            return Html{html};
         })
         .get("/403", []() {
             return std::make_pair(Status::Forbidden, Html { "Forbidden" });
